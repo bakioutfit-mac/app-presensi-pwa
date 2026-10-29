@@ -110,13 +110,14 @@ export default function AdminFinanceDashboard({ onBack }) {
   const [actionLoading, setActionLoading] = useState(false);
   const [otNominals, setOtNominals] = useState({});
 
-  // Filter Pengajuan Lembur
-  const pendingOvertimes = (overtimeRequests || []).filter(
-    (ot) => ot.status === 'Diajukan Leader'
-  );
-  const processedOvertimes = (overtimeRequests || []).filter(
-    (ot) => ot.status !== 'Diajukan Leader'
-  );
+  // Filter Pengajuan Lembur (Staf & Leader)
+  const isPendingOt = (s) => {
+    if (!s) return false;
+    const lower = s.toLowerCase();
+    return lower.includes('diajukan') || lower.includes('menunggu') || lower === 'pending';
+  };
+  const pendingOvertimes = (overtimeRequests || []).filter((ot) => isPendingOt(ot.status));
+  const processedOvertimes = (overtimeRequests || []).filter((ot) => !isPendingOt(ot.status));
 
   // ================= 1. KELOLA SLIP GAJI 3 OUTLET =================
   const [selectedOutletSalary, setSelectedOutletSalary] = useState('all');
@@ -1675,7 +1676,7 @@ export default function AdminFinanceDashboard({ onBack }) {
                         </span>
                       </h4>
                       <p className="text-[10px] text-blue-200">
-                        Leader mengajukan penugasan lembur, Finance mengambil keputusan resmi
+                        Staf &amp; Leader mengajukan lembur, Finance mengambil keputusan resmi
                       </p>
                     </div>
                   </div>

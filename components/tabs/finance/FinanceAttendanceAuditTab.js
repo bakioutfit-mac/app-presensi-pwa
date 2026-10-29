@@ -52,6 +52,7 @@ export default function FinanceAttendanceAuditTab() {
   const [employees, setEmployees] = useState([]);
   const [attendanceRecords, setAttendanceRecords] = useState([]);
   const [leavesRecords, setLeavesRecords] = useState([]);
+  const [correctionsList, setCorrectionsList] = useState([]);
 
   // UI State
   const [expandedEmpId, setExpandedEmpId] = useState(null);
@@ -116,6 +117,49 @@ export default function FinanceAttendanceAuditTab() {
 
       if (lvErr) console.warn('Supabase fetch leaves error:', lvErr);
       setLeavesRecords(lvData || []);
+
+      // 4. Ambil data pengajuan koreksi keterlambatan (dari admin_settings & attendance_corrections)
+      let allCorrections = [];
+      try {
+        const { data: dbCorr } = await supabase
+          .from('attendance_corrections')
+          .select('*');
+        if (dbCorr && Array.isArray(dbCorr)) {
+          allCorrections = [...dbCorr];
+        }
+      } catch (e) {}
+
+      try {
+        const { data: settingCorr } = await supabase
+          .from('admin_settings')
+          .select('description')
+          .eq('role', 'attendance_corrections')
+          .maybeSingle();
+        if (settingCorr?.description) {
+          const parsed = JSON.parse(settingCorr.description);
+          if (Array.isArray(parsed)) {
+            parsed.forEach((p) => {
+              if (!allCorrections.some((c) => c.id === p.id)) {
+                allCorrections.push(p);
+              }
+            });
+          }
+        }
+      } catch (e) {}
+
+      if (typeof window !== 'undefined') {
+        try {
+          const localCorr = JSON.parse(localStorage.getItem('pwa_late_corrections') || '[]');
+          if (Array.isArray(localCorr)) {
+            localCorr.forEach((l) => {
+              if (!allCorrections.some((c) => c.id === l.id)) {
+                allCorrections.push(l);
+              }
+            });
+          }
+        } catch (e) {}
+      }
+      setCorrectionsList(allCorrections);
     } catch (err) {
       console.error('Audit attendance fetch error:', err);
     } finally {
@@ -184,22 +228,54 @@ export default function FinanceAttendanceAuditTab() {
 
       // Detail harian yang di-enrich
       const dailyLogs = empAtts.map((att) => {
+        // Cari pengajuan koreksi untuk record presensi ini
+        const matchedCorrection = (correctionsList || []).find((c) =>
+          (c.attendance_id && c.attendance_id === att.id) ||
+          (c.employee_id === att.employee_id && c.attendance_date === att.attendance_date)
+        );
+
+        const isCorrectionApproved =
+          (typeof att.status === 'string' && att.status.includes('Koreksi Disetujui')) ||
+          (matchedCorrection && matchedCorrection.status === 'approved');
+
+        const isCorrectionPending =
+          !isCorrectionApproved && matchedCorrection && matchedCorrection.status === 'pending';
+
         const isLate =
-          typeof att.status === 'string' && att.status.toLowerCase().includes('terlambat');
+          !isCorrectionApproved &&
+          typeof att.status === 'string' &&
+          att.status.toLowerCase().includes('terlambat');
+
         const isExcused = excusedLateDates.has(att.attendance_date);
 
-        // Estimasi menit keterlambatan (jika check-in lewat jam 08:00 WIB atau status terlambat)
+        // Menit keterlambatan akurat:
+        // 1. Ambil dari kolom late_duration_minutes di DB
+        // 2. Atau ekstrak dari teks status (misal: "Terlambat 19 Mnt" -> 19)
+        // 3. Fallback hitung selisih dari shift terdekat (09:00, 11:00, 12:00, 13:00)
         let lateMins = 0;
-        if (isLate && att.check_in_time) {
+        if (Number(att.late_duration_minutes) > 0) {
+          lateMins = Number(att.late_duration_minutes);
+        } else if (typeof att.status === 'string') {
+          const m = att.status.match(/Terlambat\s+(\d+)/i);
+          if (m && m[1]) {
+            lateMins = parseInt(m[1], 10);
+          }
+        }
+
+        if (lateMins === 0 && isLate && att.check_in_time) {
           try {
             const checkInD = new Date(att.check_in_time);
-            // Default threshold outlet: 08:00:00
-            const threshold = new Date(att.check_in_time);
-            threshold.setHours(8, 0, 0, 0);
-            if (checkInD > threshold) {
-              lateMins = Math.max(1, Math.round((checkInD - threshold) / (1000 * 60)));
+            const inMins = checkInD.getHours() * 60 + checkInD.getMinutes();
+            // Thresholds shift resmi outlet: 09:00 (540m), 11:00 (660m), 12:00 (720m), 13:00 (780m)
+            const shifts = [540, 660, 720, 780];
+            let bestT = 720;
+            for (const s of shifts) {
+              if (inMins >= s - 15) bestT = s;
+            }
+            if (inMins > bestT) {
+              lateMins = inMins - bestT;
             } else {
-              lateMins = 15; // Estimasi fallback jika jam persis tidak sinkron
+              lateMins = 15;
             }
           } catch (e) {
             lateMins = 15;
@@ -235,6 +311,10 @@ export default function FinanceAttendanceAuditTab() {
           isLate,
           isExcused,
           lateMins,
+          isCorrectionApproved,
+          isCorrectionPending,
+          correctionShift: matchedCorrection?.target_shift || '',
+          correctionReason: matchedCorrection?.reason || '',
         };
       });
 
@@ -271,7 +351,7 @@ export default function FinanceAttendanceAuditTab() {
     }
 
     return report;
-  }, [employees, attendanceRecords, leavesRecords, selectedOutlet, searchQuery, startDate, endDate]);
+  }, [employees, attendanceRecords, leavesRecords, correctionsList, selectedOutlet, searchQuery, startDate, endDate]);
 
   // Statistik Ringkasan Atas
   const summaryStats = useMemo(() => {
@@ -838,11 +918,36 @@ export default function FinanceAttendanceAuditTab() {
                                         <span className="font-mono text-slate-700 font-bold">
                                           {workDur}
                                         </span>
-                                        {log.isLate && (
-                                          <span className="text-rose-600 font-bold text-[9px] block">
-                                            +{log.lateMins}m {log.isExcused ? '(Izin Sah)' : ''}
-                                          </span>
-                                        )}
+                                        {/* Keterlambatan & Status Koreksi */}
+                                        <div className="mt-0.5">
+                                          {log.isCorrectionApproved ? (
+                                            <div className="space-y-0.5">
+                                              <span className="text-emerald-600 font-bold text-[9px] block">
+                                                Tepat Waktu
+                                              </span>
+                                              <span className="inline-block text-[8px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.2 rounded-md">
+                                                ✓ Koreksi Disetujui {log.correctionShift ? `(${log.correctionShift.split(' (')[0]})` : ''}
+                                              </span>
+                                            </div>
+                                          ) : log.isCorrectionPending ? (
+                                            <div className="space-y-0.5">
+                                              <span className="text-rose-600 font-bold text-[9px] block">
+                                                +{log.lateMins}m
+                                              </span>
+                                              <span className="inline-block text-[8px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded-md">
+                                                ⏳ Menunggu Koreksi Owner
+                                              </span>
+                                            </div>
+                                          ) : log.isLate ? (
+                                            <span className="text-rose-600 font-bold text-[9px] block">
+                                              +{log.lateMins}m {log.isExcused ? '(Izin Sah)' : ''}
+                                            </span>
+                                          ) : (
+                                            <span className="text-emerald-600 font-medium text-[9px] block">
+                                              Tepat Waktu
+                                            </span>
+                                          )}
+                                        </div>
                                       </div>
                                     </div>
                                   </div>
@@ -906,7 +1011,41 @@ export default function FinanceAttendanceAuditTab() {
                                           )}
                                         </td>
                                         <td className="py-2 px-2">
-                                          {log.isLate ? (
+                                          {log.isCorrectionApproved ? (
+                                            <div className="space-y-0.5">
+                                              <span className="text-emerald-600 font-bold block">
+                                                Tepat Waktu
+                                              </span>
+                                              <span className="inline-flex items-center gap-1 text-[9px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded-md">
+                                                ✓ Koreksi Disetujui {log.correctionShift ? `(${log.correctionShift.split(' (')[0]})` : ''}
+                                              </span>
+                                              {log.correctionReason && (
+                                                <span
+                                                  className="text-[8px] text-slate-400 italic block truncate max-w-[160px]"
+                                                  title={log.correctionReason}
+                                                >
+                                                  "{log.correctionReason}"
+                                                </span>
+                                              )}
+                                            </div>
+                                          ) : log.isCorrectionPending ? (
+                                            <div className="space-y-0.5">
+                                              <span className="text-rose-600 font-bold block">
+                                                +{log.lateMins} Menit
+                                              </span>
+                                              <span className="inline-flex items-center gap-1 text-[9px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded-md">
+                                                ⏳ Menunggu Koreksi Owner
+                                              </span>
+                                              {log.correctionShift && (
+                                                <span
+                                                  className="text-[8px] text-amber-600 font-medium block truncate max-w-[160px]"
+                                                  title={log.correctionShift}
+                                                >
+                                                  Klarifikasi: {log.correctionShift.split(' (')[0]}
+                                                </span>
+                                              )}
+                                            </div>
+                                          ) : log.isLate ? (
                                             <span className="text-rose-600 font-bold">
                                               +{log.lateMins} Menit{' '}
                                               {log.isExcused && (

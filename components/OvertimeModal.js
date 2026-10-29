@@ -1,7 +1,18 @@
 'use client';
 
 import React, { useState } from 'react';
-import { X, Clock, Calendar, AlertCircle, CheckCircle2, ChevronRight, History, Sparkles } from 'lucide-react';
+import {
+  X,
+  Clock,
+  Calendar,
+  AlertCircle,
+  CheckCircle2,
+  ChevronRight,
+  History,
+  Sparkles,
+  Loader2,
+  XCircle,
+} from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { getLocalDateString, formatIndonesianDate } from '@/lib/date';
 
@@ -16,32 +27,102 @@ const formatHariTanggalBulanTahun = (dateStr) => {
 };
 
 export default function OvertimeModal({ isOpen, onClose }) {
-  const { user, userOutlet, currentOutlet, outlets } = useAuth();
+  const {
+    user,
+    userOutlet,
+    currentOutlet,
+    outlets,
+    submitOvertimeRequest,
+    overtimeRequests,
+    loadOvertimeRequests,
+  } = useAuth();
+
   const outlet = userOutlet || currentOutlet || outlets?.[0];
 
   const [date, setDate] = useState(getLocalDateString());
   const [hours, setHours] = useState('2');
   const [reason, setReason] = useState('');
   const [activeTab, setActiveTab] = useState('form'); // 'form' | 'history'
-  const [submittedPreview, setSubmittedPreview] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitSuccess, setSubmitSuccess] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
   if (!isOpen) return null;
 
-  const handlePreviewSubmit = (e) => {
+  // Filter riwayat lembur untuk user saat ini
+  const myOvertimes = (overtimeRequests || [])
+    .filter((ot) => {
+      if (ot.employee_id && user?.id && ot.employee_id === user.id) return true;
+      if (
+        ot.employee_name &&
+        user?.full_name &&
+        ot.employee_name.trim().toLowerCase() === user.full_name.trim().toLowerCase()
+      )
+        return true;
+      if (
+        ot.employee_name &&
+        user?.name &&
+        ot.employee_name.trim().toLowerCase() === user.name.trim().toLowerCase()
+      )
+        return true;
+      return false;
+    })
+    .sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
+
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    // Tampilan dulu (preview interaktif sebelum integrasi logika backend penuh)
-    setSubmittedPreview(true);
-    setTimeout(() => {
-      setSubmittedPreview(false);
-      onClose();
-    }, 2000);
+    const numHours = Number(hours);
+    if (!numHours || numHours <= 0) {
+      setErrorMsg('Durasi jam lembur harus lebih dari 0 jam.');
+      return;
+    }
+    if (!reason.trim()) {
+      setErrorMsg('Mohon isi alasan / rincian tugas lembur.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    setErrorMsg('');
+
+    try {
+      const branchName = outlet?.name || user?.branch || 'LazyBloom';
+      const employeeName = user?.full_name || user?.name || 'Staff';
+      const positionName = user?.role || user?.position || 'Staff';
+
+      if (submitOvertimeRequest) {
+        await submitOvertimeRequest({
+          employee_id: user?.id,
+          employee_name: employeeName,
+          branch: branchName,
+          position: positionName,
+          date: date,
+          hours: numHours,
+          reason: reason.trim(),
+          status: user?.role === 'Leader' ? 'Diajukan Leader' : 'Diajukan',
+        });
+      }
+
+      setSubmitSuccess(true);
+      window.dispatchEvent(new Event('pwa_overtime_updated'));
+
+      setTimeout(() => {
+        setSubmitSuccess(false);
+        setReason('');
+        setActiveTab('history');
+      }, 1500);
+    } catch (err) {
+      console.error('Error submitting overtime:', err);
+      setErrorMsg('Gagal mengirimkan pengajuan lembur. Silakan coba lagi.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const presetHours = ['1', '2', '3', '4', '5'];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="relative w-full max-w-[400px] bg-white rounded-3xl shadow-2xl border-2 border-[#F97316] overflow-hidden">
+      <div className="relative w-full max-w-[420px] bg-white rounded-3xl shadow-2xl border-2 border-[#F97316] overflow-hidden">
         {/* Header */}
         <div className="px-5 py-3.5 flex items-center justify-between border-b border-[#F97316]/30 bg-gradient-to-r from-amber-500/10 via-orange-500/10 to-transparent">
           <div className="flex items-center gap-2.5">
@@ -90,14 +171,14 @@ export default function OvertimeModal({ isOpen, onClose }) {
             }`}
           >
             <History className="w-3.5 h-3.5" />
-            <span>Riwayat Saya</span>
+            <span>Riwayat Saya ({myOvertimes.length})</span>
           </button>
         </div>
 
         {/* Body Content */}
         <div className="px-4 pb-4 max-h-[75vh] overflow-y-auto">
           {activeTab === 'form' ? (
-            submittedPreview ? (
+            submitSuccess ? (
               <div className="py-10 text-center space-y-3">
                 <div className="w-14 h-14 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto shadow-inner animate-in zoom-in-50 duration-200">
                   <CheckCircle2 className="w-8 h-8" />
@@ -105,15 +186,17 @@ export default function OvertimeModal({ isOpen, onClose }) {
                 <h4 className="font-black text-sm text-slate-800">
                   Pengajuan Lembur Terkirim!
                 </h4>
-                <p className="text-xs text-slate-500 max-w-[260px] mx-auto">
-                  Pengajuan lembur Anda untuk tanggal <span className="font-semibold text-slate-700">{date}</span> ({hours} jam) berhasil disimpan.
+                <p className="text-xs text-slate-500 max-w-[280px] mx-auto leading-relaxed">
+                  Pengajuan lembur Anda untuk tanggal{' '}
+                  <span className="font-semibold text-slate-700">{date}</span> ({hours} jam)
+                  berhasil dikirim ke Finance.
                 </p>
-                <div className="text-[11px] text-amber-600 bg-amber-50 p-2 rounded-xl border border-amber-200">
-                  (Preview Tampilan Selesai)
+                <div className="text-[11px] text-emerald-700 bg-emerald-50 p-2 rounded-xl border border-emerald-200">
+                  Status dapat dipantau di <strong>Daftar Hadir</strong> &amp; tab <strong>Riwayat Saya</strong>.
                 </div>
               </div>
             ) : (
-              <form onSubmit={handlePreviewSubmit} className="space-y-3.5 pt-1">
+              <form onSubmit={handleSubmit} className="space-y-3.5 pt-1">
                 {/* Info Karyawan */}
                 <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200/80 flex items-center justify-between">
                   <div>
@@ -121,16 +204,23 @@ export default function OvertimeModal({ isOpen, onClose }) {
                       Nama Pemohon
                     </p>
                     <p className="text-xs font-extrabold text-slate-800">
-                      {user?.name || 'Staf 3 Pillar'}
+                      {user?.full_name || user?.name || 'Staf 3 Pillar'}
                     </p>
                     <p className="text-[11px] text-slate-500">
-                      {user?.role || 'Staff'} • {outlet?.name || 'LazyBloom'}
+                      {user?.role || 'Staff'} &bull; {outlet?.name || user?.branch || 'LazyBloom'}
                     </p>
                   </div>
                   <span className="text-[10px] font-bold px-2.5 py-1 bg-[#F97316]/10 text-[#F97316] rounded-full border border-[#F97316]/20">
                     Aktif
                   </span>
                 </div>
+
+                {errorMsg && (
+                  <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-rose-700 text-xs flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{errorMsg}</span>
+                  </div>
+                )}
 
                 {/* Tanggal Lembur */}
                 <div>
@@ -211,7 +301,7 @@ export default function OvertimeModal({ isOpen, onClose }) {
                 <div className="p-3 bg-amber-50 rounded-xl border border-amber-200/80 text-[11px] text-amber-800 flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   <p className="leading-relaxed">
-                    Pengajuan lembur akan ditinjau oleh <strong>Leader / Finance</strong>. Nominal insentif lembur akan dihitung pada rekap gaji bulanan.
+                    Pengajuan lembur akan ditinjau langsung oleh <strong>Finance</strong>. Jika disetujui, informasi lembur akan otomatis muncul di <strong>Daftar Hadir</strong> dan nominal lembur akan masuk pada slip gaji bulanan Anda.
                   </p>
                 </div>
 
@@ -226,61 +316,116 @@ export default function OvertimeModal({ isOpen, onClose }) {
                   </button>
                   <button
                     type="submit"
-                    className="w-2/3 py-3 bg-gradient-to-r from-[#F97316] to-amber-600 hover:from-orange-600 hover:to-amber-700 active:scale-98 text-white rounded-2xl text-xs font-extrabold shadow-md shadow-orange-500/20 transition flex items-center justify-center gap-2 cursor-pointer"
+                    disabled={isSubmitting}
+                    className="w-2/3 py-3 bg-gradient-to-r from-[#F97316] to-amber-600 hover:from-orange-600 hover:to-amber-700 active:scale-98 text-white rounded-2xl text-xs font-extrabold shadow-md shadow-orange-500/20 transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                   >
-                    <Clock className="w-4 h-4" />
-                    <span>Ajukan Lembur</span>
+                    {isSubmitting ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Clock className="w-4 h-4" />
+                    )}
+                    <span>{isSubmitting ? 'Mengirim...' : 'Ajukan Lembur'}</span>
                   </button>
                 </div>
               </form>
             )
           ) : (
-            /* TAB RIWAYAT */
+            /* TAB RIWAYAT SAYA */
             <div className="py-2 space-y-2.5">
-              <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-2">
-                Daftar Pengajuan Lembur Terakhir
-              </p>
-
-              {/* Sample item 1 */}
-              <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 flex items-center justify-between">
-                <div>
-                  <div className="flex items-center gap-1.5 mb-1">
-                    <span className="text-xs font-bold text-slate-800">
-                      {formatHariTanggalBulanTahun(date)} <span className="text-amber-600 font-semibold">(Menunggu Review)</span>
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-500">
-                    Durasi: {hours || 2} Jam • {reason || 'Stok opname & display produk'}
-                  </p>
-                </div>
-                <div className="text-right shrink-0 ml-2">
-                  <span className="text-xs font-black text-[#F97316]">
-                    +{hours || 2} Jam
-                  </span>
-                </div>
+              <div className="flex items-center justify-between mb-2">
+                <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                  Daftar Pengajuan Lembur Anda
+                </p>
+                <button
+                  type="button"
+                  onClick={() => loadOvertimeRequests && loadOvertimeRequests()}
+                  className="text-[10px] font-bold text-[#F97316] hover:underline"
+                >
+                  Segarkan
+                </button>
               </div>
 
-              {/* Sample item 2 */}
-              <div className="p-3 bg-slate-50/70 rounded-2xl border border-slate-100 flex items-center justify-between">
-                <div>
-                  <div className="flex items-center gap-1.5 mb-1">
-                    <span className="text-xs font-bold text-slate-700">
-                      {formatHariTanggalBulanTahun('2026-10-08')} <span className="text-emerald-600 font-semibold">(Disetujui)</span>
-                    </span>
+              {myOvertimes.length === 0 ? (
+                <div className="py-10 text-center space-y-2 bg-slate-50 border border-slate-200/80 rounded-2xl p-4">
+                  <div className="w-10 h-10 rounded-full bg-slate-200 flex items-center justify-center mx-auto text-slate-500">
+                    <Clock className="w-5 h-5" />
                   </div>
-                  <p className="text-[11px] text-slate-400">
-                    Durasi: 3 Jam • Closing kasir & rekap mingguan
+                  <p className="text-xs font-bold text-slate-700">Belum Ada Pengajuan Lembur</p>
+                  <p className="text-[11px] text-slate-400 max-w-xs mx-auto">
+                    Gunakan tab <strong>Form Lembur</strong> di atas untuk mengajukan jam kerja tambahan.
                   </p>
                 </div>
-                <div className="text-right shrink-0 ml-2">
-                  <span className="text-xs font-black text-emerald-600">
-                    +3 Jam
-                  </span>
-                </div>
-              </div>
+              ) : (
+                myOvertimes.map((ot) => {
+                  const isApproved =
+                    (ot.status || '').toLowerCase().includes('setuju') ||
+                    ot.status === 'approved';
+                  const isRejected =
+                    (ot.status || '').toLowerCase().includes('tolak') ||
+                    ot.status === 'rejected';
+                  const isPending = !isApproved && !isRejected;
+
+                  return (
+                    <div
+                      key={ot.id}
+                      className={`p-3 rounded-2xl border transition space-y-2 ${
+                        isApproved
+                          ? 'bg-emerald-50/40 border-emerald-200'
+                          : isRejected
+                          ? 'bg-rose-50/40 border-rose-200'
+                          : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-xs font-extrabold text-slate-800">
+                              {formatHariTanggalBulanTahun(ot.date)}
+                            </span>
+                            <span className="text-xs font-black text-[#F97316]">
+                              +{ot.hours} Jam
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-600 mt-0.5 line-clamp-2">
+                            {ot.reason || 'Tidak ada uraian tugas'}
+                          </p>
+                        </div>
+
+                        {/* Status Badge */}
+                        <div className="shrink-0 text-right">
+                          {isApproved && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
+                              <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                              <span>Disetujui (+Rp {Number(ot.nominal || 0).toLocaleString('id-ID')})</span>
+                            </span>
+                          )}
+                          {isPending && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+                              <Clock className="w-3 h-3 text-amber-600 animate-pulse" />
+                              <span>Menunggu Finance</span>
+                            </span>
+                          )}
+                          {isRejected && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-300">
+                              <XCircle className="w-3 h-3 text-rose-600" />
+                              <span>Ditolak Finance</span>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {isRejected && ot.rejection_reason && (
+                        <div className="text-[10px] text-rose-700 bg-rose-100/60 p-2 rounded-xl border border-rose-200">
+                          <strong>Alasan Ditolak:</strong> &ldquo;{ot.rejection_reason}&rdquo;
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
 
               <p className="text-[10px] text-center text-slate-400 pt-3">
-                Riwayat lengkap akan tersinkronisasi otomatis dengan akun Finance Anda.
+                Lembur yang disetujui Finance otomatis tampil di <strong>Daftar Hadir</strong> dan direkap pada slip gaji.
               </p>
             </div>
           )}

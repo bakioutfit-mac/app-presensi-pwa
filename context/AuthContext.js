@@ -1460,42 +1460,38 @@ export function AuthProvider({ children }) {
         lateMins = 0;
         disciplinePenalty = 0;
       } else {
-        // 2. JIKA BELUM DISET LEADER (KHUSUS STAF TOKO/OUTLET): Gunakan aturan shift standar
+        // 2. JIKA BELUM DISET LEADER (KHUSUS STAF TOKO/OUTLET): Gunakan shift pilihan staf atau shift default
         const dayOfWeek = now.getDay(); // 0 = Minggu, 1 = Senin, ..., 4 = Kamis, 5 = Jumat, 6 = Sabtu
         const isWeekday = dayOfWeek >= 1 && dayOfWeek <= 4; // Senin s/d Kamis
         const shiftStr = (scheduledShift || '').toLowerCase();
 
-        // Shift Middle dapat berlaku pada hari apa saja (Senin s/d Minggu)
-        if (shiftStr.includes('11:00') || shiftStr.includes('middle')) {
+        if (shiftStr.includes('09:00') || shiftStr.includes('pagi') || shiftStr.includes('weekend 1')) {
+          shiftStartHour = 9;
+          shiftStartMin = 0;
+          shiftLabel = 'Shift Pagi / Weekend 1 (09:00 - 18:00)';
+        } else if (shiftStr.includes('11:00') || shiftStr.includes('middle')) {
           shiftStartHour = 11;
           shiftStartMin = 0;
           shiftLabel = 'Shift Middle (11:00 - 20:00)';
-        } else if (isWeekday) {
-          // Senin s/d Kamis: Default Shift Weekday (12:00 - 21:00)
+        } else if (shiftStr.includes('13:00') || shiftStr.includes('weekend 2')) {
+          shiftStartHour = 13;
+          shiftStartMin = 0;
+          shiftLabel = 'Shift Siang / Weekend 2 (13:00 - 22:00)';
+        } else if (shiftStr.includes('12:00') || shiftStr.includes('weekday') || shiftStr.includes('siang')) {
           shiftStartHour = 12;
           shiftStartMin = 0;
-          shiftLabel = 'Shift Weekday (12:00 - 21:00)';
+          shiftLabel = 'Shift Siang / Weekday (12:00 - 21:00)';
         } else {
-          // Jumat s/d Minggu (Weekend):
-          if (shiftStr.includes('09:00') || shiftStr.includes('weekend 1')) {
-            shiftStartHour = 9;
-            shiftLabel = 'Shift Weekend 1 (09:00 - 18:00)';
-          } else if (shiftStr.includes('13:00') || shiftStr.includes('weekend 2')) {
-            shiftStartHour = 13;
-            shiftLabel = 'Shift Weekend 2 (13:00 - 22:00)';
+          // Default fallback tanpa tebakan jam (Smart Nearest Shift dihapus):
+          const matchTime = shiftStr.match(/(\d{1,2})[:.](\d{2})/);
+          if (matchTime) {
+            shiftStartHour = parseInt(matchTime[1], 10);
+            shiftStartMin = parseInt(matchTime[2], 10);
+            shiftLabel = scheduledShift || `Shift ${shiftStartHour}:${String(shiftStartMin).padStart(2, '0')}`;
           } else {
-            // Smart nearest shift untuk akhir pekan tanpa penugasan Leader
-            const currentHour = now.getHours();
-            if (currentHour < 10) {
-              shiftStartHour = 9;
-              shiftLabel = 'Shift Weekend 1 (09:00 - 18:00)';
-            } else if (currentHour >= 10 && currentHour < 12) {
-              shiftStartHour = 11;
-              shiftLabel = 'Shift Middle (11:00 - 20:00)';
-            } else {
-              shiftStartHour = 13;
-              shiftLabel = 'Shift Weekend 2 (13:00 - 22:00)';
-            }
+            shiftStartHour = 12;
+            shiftStartMin = 0;
+            shiftLabel = isWeekday ? 'Shift Weekday (12:00 - 21:00)' : 'Shift Weekend (12:00 - 21:00)';
           }
         }
 

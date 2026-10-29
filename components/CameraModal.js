@@ -14,7 +14,7 @@ import confetti from 'canvas-confetti';
 import { useAuth } from '@/context/AuthContext';
 import { uploadAttendancePhoto } from '@/lib/storage';
 
-export default function CameraModal({ isOpen, onClose, type = 'checkin', coords, outlet }) {
+export default function CameraModal({ isOpen, onClose, type = 'checkin', coords, outlet, scheduledShift }) {
   const { user, recordAttendance, currentOutlet } = useAuth();
   const activeOutlet = outlet || currentOutlet;
 
@@ -201,6 +201,7 @@ export default function CameraModal({ isOpen, onClose, type = 'checkin', coords,
         photoUrl: uploadedUrl,
         coords,
         outletName: attendanceBranch,
+        scheduledShift,
       });
 
       if (res.success) {
@@ -252,6 +253,7 @@ export default function CameraModal({ isOpen, onClose, type = 'checkin', coords,
             </h3>
             <p className="text-[11px] font-bold text-[#2563EB]">
               {activeOutlet?.name || 'LazyBloom'}
+              {isCheckIn && scheduledShift ? ` • ${scheduledShift.split(' (')[0]}` : ''}
             </p>
           </div>
           <button

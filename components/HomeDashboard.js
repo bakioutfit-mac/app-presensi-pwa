@@ -20,6 +20,7 @@ import {
   ShoppingCart,
   ListChecks,
   Package,
+  ChevronDown,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
@@ -121,6 +122,15 @@ export default function HomeDashboard() {
   // Ambil Jadwal Shift Hari Ini yang Ditugaskan Leader
   const [todayShiftInfo, setTodayShiftInfo] = useState(null);
 
+  // Pilihan Shift Masuk Hari Ini (Opsi A)
+  const [selectedShift, setSelectedShift] = useState(() => {
+    const dayOfWeek = new Date().getDay();
+    const isWeekday = dayOfWeek >= 1 && dayOfWeek <= 4;
+    return isWeekday
+      ? 'Shift Weekday (12:00 - 21:00)'
+      : 'Shift Weekend 1 (09:00 - 18:00)';
+  });
+
   useEffect(() => {
     async function loadTodayShift() {
       if (!user?.id) return;
@@ -133,6 +143,9 @@ export default function HomeDashboard() {
           .maybeSingle();
         if (!error && data) {
           setTodayShiftInfo(data);
+          if (data.start_time) {
+            setSelectedShift(data.shift_name || `Shift ${data.start_time.substring(0, 5)}`);
+          }
         }
       } catch (err) {
         console.warn('Error loading today shift info:', err);
@@ -581,12 +594,69 @@ export default function HomeDashboard() {
             </div>
           </div>
 
+          {/* Opsi A: Dropdown Pilih Shift Hari Ini (Khusus sebelum presensi masuk & staf shift toko) */}
+          {!todayAttendance?.check_in_time && !isNonShiftStaff && (
+            <div className="bg-slate-50/90 border border-slate-200/90 rounded-2xl p-2.5 space-y-1.5 text-left">
+              <div className="flex items-center justify-between px-0.5">
+                <span className="text-[10px] font-bold text-slate-600 flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-emerald-600" />
+                  Jadwal Shift Masuk Hari Ini
+                </span>
+                {todayShiftInfo?.start_time ? (
+                  <span className="text-[9px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-full flex items-center gap-1">
+                    🔒 Ditugaskan Leader
+                  </span>
+                ) : (
+                  <span className="text-[9px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded-full">
+                    Pilih Shift Anda
+                  </span>
+                )}
+              </div>
+
+              {todayShiftInfo?.start_time ? (
+                <div className="w-full bg-white border border-blue-200 rounded-xl px-3 py-2 text-xs font-black text-slate-800 flex items-center justify-between shadow-2xs">
+                  <span>{todayShiftInfo.shift_name || `Shift ${todayShiftInfo.start_time.substring(0, 5)}`}</span>
+                  <span className="text-[10px] text-slate-500 font-bold">
+                    {todayShiftInfo.start_time.slice(0, 5)} - {todayShiftInfo.end_time?.slice(0, 5) || 'Selesai'} WIB
+                  </span>
+                </div>
+              ) : (
+                <div className="relative">
+                  <select
+                    value={selectedShift}
+                    onChange={(e) => setSelectedShift(e.target.value)}
+                    className="w-full bg-white border border-slate-300 hover:border-emerald-600 focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 rounded-xl px-3 py-2.5 text-xs font-bold text-slate-800 shadow-2xs outline-hidden cursor-pointer transition appearance-none pr-8"
+                  >
+                    <option value="Shift Weekday (12:00 - 21:00)">
+                      Shift Siang / Weekday (12:00 - 21:00)
+                    </option>
+                    <option value="Shift Weekend 1 (09:00 - 18:00)">
+                      Shift Pagi / Weekend 1 (09:00 - 18:00)
+                    </option>
+                    <option value="Shift Middle (11:00 - 20:00)">
+                      Shift Middle (11:00 - 20:00)
+                    </option>
+                    <option value="Shift Weekend 2 (13:00 - 22:00)">
+                      Shift Siang / Weekend 2 (13:00 - 22:00)
+                    </option>
+                  </select>
+                  <ChevronDown className="w-4 h-4 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                </div>
+              )}
+              {!todayShiftInfo?.start_time && (
+                <p className="text-[9px] text-slate-400 italic px-0.5">
+                  *Pilih shift yang sesuai agar jam presensi &amp; perhitungan keterlambatan akurat.
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Action Buttons: Presensi Masuk & Presensi Pulang */}
           <div className="grid grid-cols-2 gap-3">
             {/* Presensi Masuk Button */}
             <button
               type="button"
-              onClick={() => setCameraModal({ open: true, type: 'checkin' })}
+              onClick={() => setCameraModal({ open: true, type: 'checkin', scheduledShift: selectedShift })}
               disabled={
                 isLeaveDisabled ||
                 !!todayAttendance?.check_in_time ||
@@ -716,6 +786,7 @@ export default function HomeDashboard() {
         type={cameraModal.type}
         coords={userCoords}
         outlet={outlet}
+        scheduledShift={cameraModal.scheduledShift || selectedShift}
         onClose={() => setCameraModal({ open: false, type: 'checkin' })}
       />
 

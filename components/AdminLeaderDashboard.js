@@ -36,7 +36,6 @@ import {
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 import { getLocalDateString } from '@/lib/date';
-import { getOvertimeRateByPosition } from '@/lib/overtimeRates';
 import { getOutletShifts } from '@/lib/shifts';
 
 const MONTH_NAMES = [
@@ -61,8 +60,15 @@ export default function AdminLeaderDashboard({ onBack }) {
     lateCorrections,
     loadLateCorrections,
   } = useAuth();
+
+  // Mode Leader: Staf & penugasan shift dikunci khusus outlet Leader (default LazyBloom)
+  const leaderBranch = (user?.branch && user?.branch !== '3 Pillar') ? user.branch : 'LazyBloom';
+  const isLeaderBranchMatch = (branch) => {
+    if (!branch) return false;
+    return branch.trim().toLowerCase() === leaderBranch.trim().toLowerCase();
+  };
+
   const [adminTab, setAdminTab] = useState('assignment'); // 'assignment', 'addStaff', 'corrections'
-  const [selectedOutletFilter, setSelectedOutletFilter] = useState('all');
   const [copiedCorrectionId, setCopiedCorrectionId] = useState(null);
 
   const handleCopyForwardText = (corr) => {
@@ -142,7 +148,7 @@ export default function AdminLeaderDashboard({ onBack }) {
         s.status !== 'inactive' &&
         s.status !== 'nonaktif' &&
         s.is_active !== false &&
-        (selectedOutletFilter === 'all' || s.branch === selectedOutletFilter)
+        isLeaderBranchMatch(s.branch)
     );
     const shiftsOnDate = allShifts.filter((s) => s.shift_date === dateStr);
 
@@ -223,15 +229,17 @@ export default function AdminLeaderDashboard({ onBack }) {
           .eq('role', 'staff')
           .order('full_name', { ascending: true });
         if (emps && emps.length > 0) {
+          // Hanya muat staf yang sesuai cabang outlet leader
+          const branchEmps = emps.filter((e) => isLeaderBranchMatch(e.branch));
           setStaffList(
-            emps.map((e, idx) => ({
+            branchEmps.map((e, idx) => ({
               id: e.id,
               employee_id: e.employee_id,
               name: e.full_name,
               full_name: e.full_name,
               role: e.position || 'Staff',
               position: e.position || 'Staff',
-              branch: e.branch || 'LazyBloom',
+              branch: e.branch || leaderBranch,
               phone: e.phone,
               status: e.status || (e.is_active === false ? 'inactive' : 'active'),
               is_active: e.is_active !== false && e.status !== 'inactive' && e.status !== 'nonaktif',
@@ -249,7 +257,7 @@ export default function AdminLeaderDashboard({ onBack }) {
       }
     }
     loadData();
-  }, []);
+  }, [leaderBranch]);
 
   const handleConfirmToggleStatus = async () => {
     if (!confirmModalStaff) return;
@@ -306,7 +314,7 @@ export default function AdminLeaderDashboard({ onBack }) {
     phone: '',
     pin: '123456',
     position: 'Barista',
-    branch: 'LazyBloom',
+    branch: leaderBranch,
     birth_date: '',
     address: '',
     bank_name: '',
@@ -378,12 +386,10 @@ export default function AdminLeaderDashboard({ onBack }) {
 
     try {
       const branchPrefix =
-        newStaff.branch === 'Deru Ombak'
+        leaderBranch === 'Deru Ombak'
           ? 'DRU'
-          : newStaff.branch === 'Sea Cafe'
+          : leaderBranch === 'Sea Cafe'
           ? 'SEA'
-          : newStaff.branch.includes('Mobile') || newStaff.branch.includes('Lapangan')
-          ? 'MBL'
           : 'LZY';
       const employeeIdCode = `${branchPrefix}_${Math.floor(1000 + Math.random() * 9000)}`;
 
@@ -396,7 +402,7 @@ export default function AdminLeaderDashboard({ onBack }) {
           pin: newStaff.pin.trim(),
           role: 'staff',
           position: newStaff.position,
-          branch: newStaff.branch,
+          branch: leaderBranch,
           birth_date: newStaff.birth_date || '2000-01-01',
           address: newStaff.address || 'Alamat Belum Diisi',
           bank_name: newStaff.bank_name || '',
@@ -418,7 +424,7 @@ export default function AdminLeaderDashboard({ onBack }) {
           full_name: newStaff.full_name,
           role: newStaff.position,
           position: newStaff.position,
-          branch: newStaff.branch,
+          branch: leaderBranch,
           phone: newStaff.phone.trim(),
           status: 'active',
           is_active: true,
@@ -428,7 +434,7 @@ export default function AdminLeaderDashboard({ onBack }) {
 
       setStaffMsg({
         type: 'success',
-        text: `Karyawan baru ${newStaff.full_name} (${employeeIdCode}) berhasil didaftarkan ke ${newStaff.branch}! Staf sekarang bisa login menggunakan No HP dan PIN tersebut.`,
+        text: `Karyawan baru ${newStaff.full_name} (${employeeIdCode}) berhasil didaftarkan ke ${leaderBranch}! Staf sekarang bisa login menggunakan No HP dan PIN tersebut.`,
       });
 
       setNewStaff({
@@ -436,7 +442,7 @@ export default function AdminLeaderDashboard({ onBack }) {
         phone: '',
         pin: '123456',
         position: 'Barista',
-        branch: 'LazyBloom',
+        branch: leaderBranch,
         birth_date: '',
         address: '',
         default_shift: 'Shift Weekday (12:00 - 21:00)',
@@ -533,53 +539,17 @@ export default function AdminLeaderDashboard({ onBack }) {
         </button>
       </div>
 
-      {/* Filter Outlet Pills */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-[10px] font-bold">
-        <span className="text-slate-500 shrink-0 ml-1">Filter Outlet:</span>
-        <button
-          type="button"
-          onClick={() => setSelectedOutletFilter('all')}
-          className={`px-3 py-1 rounded-full border transition shrink-0 ${
-            selectedOutletFilter === 'all'
-              ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-          }`}
-        >
-          Semua Outlet
-        </button>
-        <button
-          type="button"
-          onClick={() => setSelectedOutletFilter('LazyBloom')}
-          className={`px-3 py-1 rounded-full border transition shrink-0 ${
-            selectedOutletFilter === 'LazyBloom'
-              ? 'bg-orange-500 text-white border-orange-500 shadow-xs'
-              : 'bg-white text-orange-700 border-orange-200 hover:bg-orange-50'
-          }`}
-        >
-          LazyBloom
-        </button>
-        <button
-          type="button"
-          onClick={() => setSelectedOutletFilter('Deru Ombak')}
-          className={`px-3 py-1 rounded-full border transition shrink-0 ${
-            selectedOutletFilter === 'Deru Ombak'
-              ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-              : 'bg-white text-emerald-800 border-emerald-200 hover:bg-emerald-50'
-          }`}
-        >
-          Deru Ombak
-        </button>
-        <button
-          type="button"
-          onClick={() => setSelectedOutletFilter('Sea Cafe')}
-          className={`px-3 py-1 rounded-full border transition shrink-0 ${
-            selectedOutletFilter === 'Sea Cafe'
-              ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
-              : 'bg-white text-sky-800 border-sky-200 hover:bg-sky-50'
-          }`}
-        >
-          Sea Cafe
-        </button>
+      {/* Header Info Outlet Leader */}
+      <div className="flex items-center justify-between bg-orange-50/70 border border-orange-200/80 px-3.5 py-2 rounded-2xl text-xs shadow-xs">
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] font-bold text-slate-600">Cabang Outlet:</span>
+          <span className="px-2.5 py-0.5 rounded-full text-xs font-black bg-[#EA580C] text-white shadow-xs">
+            {leaderBranch}
+          </span>
+        </div>
+        <span className="text-[10px] text-slate-500 font-medium">
+          Khusus staf &amp; jadwal {leaderBranch}
+        </span>
       </div>
 
       {/* ================= 1. TAB PENUGASAN SHIFT (4 SHIFT RESMI) & KALENDER REKAP ================= */}
@@ -731,7 +701,7 @@ export default function AdminLeaderDashboard({ onBack }) {
                               s.status !== 'inactive' &&
                               s.status !== 'nonaktif' &&
                               s.is_active !== false &&
-                              (selectedOutletFilter === 'all' || s.branch === selectedOutletFilter) &&
+                              isLeaderBranchMatch(s.branch) &&
                               (!shiftStaffSearch || s.name.toLowerCase().includes(shiftStaffSearch.toLowerCase()))
                           )
                           .map((s) => s.id);
@@ -785,7 +755,7 @@ export default function AdminLeaderDashboard({ onBack }) {
                         s.status !== 'inactive' &&
                         s.status !== 'nonaktif' &&
                         s.is_active !== false &&
-                        (selectedOutletFilter === 'all' || s.branch === selectedOutletFilter) &&
+                        isLeaderBranchMatch(s.branch) &&
                         (!shiftStaffSearch || s.name.toLowerCase().includes(shiftStaffSearch.toLowerCase()))
                     )
                     .map((staff) => (
@@ -832,7 +802,7 @@ export default function AdminLeaderDashboard({ onBack }) {
 
                   {staffList.filter(
                     (s) =>
-                      (selectedOutletFilter === 'all' || s.branch === selectedOutletFilter) &&
+                      isLeaderBranchMatch(s.branch) &&
                       (!shiftStaffSearch || s.name.toLowerCase().includes(shiftStaffSearch.toLowerCase()))
                   ).length === 0 && (
                     <div className="text-center py-8 text-slate-400 text-xs border border-dashed border-slate-200 rounded-xl bg-slate-50">
@@ -1001,9 +971,9 @@ export default function AdminLeaderDashboard({ onBack }) {
                       })}
                     </span>
                     <span className="text-[9px] text-slate-500">
-                      Filter Outlet:{' '}
+                      Cabang:{' '}
                       <strong className="text-slate-700">
-                        {selectedOutletFilter === 'all' ? 'Semua Outlet' : selectedOutletFilter}
+                        {leaderBranch}
                       </strong>
                     </span>
                   </div>
@@ -1118,8 +1088,7 @@ export default function AdminLeaderDashboard({ onBack }) {
       {/* ================= 4. TAB STATUS KOREKSI KETERLAMBATAN (TERUSKAN KE OWNER) ================= */}
       {adminTab === 'corrections' && (() => {
         const filteredCorrections = (lateCorrections || []).filter((corr) => {
-          if (selectedOutletFilter === 'all') return true;
-          return (corr.branch || '').toLowerCase() === selectedOutletFilter.toLowerCase();
+          return isLeaderBranchMatch(corr.branch);
         });
         const pendingCount = filteredCorrections.filter((c) => c.status === 'pending').length;
 
@@ -1281,10 +1250,9 @@ export default function AdminLeaderDashboard({ onBack }) {
       {/* ================= 2. TAB MANAJEMEN STAF (DAFTAR KARYAWAN & TAMBAH BARU) ================= */}
       
       {adminTab === 'addStaff' && (() => {
-        // Filter staf berdasarkan outlet terpilih
+        // Filter staf khusus outlet leader
         const outletFilteredStaff = staffList.filter((s) => {
-          if (selectedOutletFilter === 'all') return true;
-          return s.branch && s.branch.toLowerCase() === selectedOutletFilter.toLowerCase();
+          return isLeaderBranchMatch(s.branch);
         });
 
         // Filter pencarian dan status bekerja
@@ -1655,17 +1623,14 @@ export default function AdminLeaderDashboard({ onBack }) {
                   <div className="grid grid-cols-2 gap-2.5">
                     <div>
                       <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-1">
-                        Cabang Outlet / Penugasan:
+                        Cabang Outlet:
                       </label>
-                      <select
-                        value={newStaff.branch}
-                        onChange={(e) => setNewStaff({ ...newStaff, branch: e.target.value })}
-                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#EA580C]/40"
-                      >
-                        <option value="LazyBloom">LazyBloom</option>
-                        <option value="Deru Ombak">Deru Ombak</option>
-                        <option value="Sea Cafe">Sea Cafe</option>
-                      </select>
+                      <div className="w-full bg-slate-100 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-700 flex items-center justify-between">
+                        <span>{leaderBranch}</span>
+                        <span className="text-[9px] font-semibold text-slate-400 bg-white px-2 py-0.5 rounded-md border border-slate-200">
+                          Terkunci
+                        </span>
+                      </div>
                     </div>
 
                     <div>

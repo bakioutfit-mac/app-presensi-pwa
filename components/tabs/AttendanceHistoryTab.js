@@ -13,6 +13,7 @@ import {
   CheckCircle2,
   XCircle,
   Eye,
+  Sparkles,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
@@ -20,7 +21,7 @@ import { getLocalDateString, parseLocalDate } from '@/lib/date';
 import LateCorrectionModal from '@/components/LateCorrectionModal';
 
 export default function AttendanceHistoryTab() {
-  const { user, todayAttendance, lateCorrections, refreshAttendance } = useAuth();
+  const { user, todayAttendance, lateCorrections, refreshAttendance, overtimeRequests } = useAuth();
   const [history, setHistory] = useState([]);
   const [photoModal, setPhotoModal] = useState(null);
   const [correctionModal, setCorrectionModal] = useState({ open: false, record: null });
@@ -197,30 +198,75 @@ export default function AttendanceHistoryTab() {
         }
       }
 
-      // 4. Gabungkan riwayat kehadiran fisik & pengajuan izin, lalu urutkan berdasarkan tanggal terbaru
-      const combined = [...baseList, ...leavesList].sort((a, b) => {
+      // 4. Gabungkan riwayat kehadiran fisik & pengajuan izin
+      let combined = [...baseList, ...leavesList];
+
+      // 5. Cek apakah ada pengajuan lembur yang tanggalnya belum tercatat di attendance/leaves (standalone overtime)
+      const userOvertimesList = (overtimeRequests || []).filter((ot) => {
+        if (ot.employee_id && user?.id && ot.employee_id === user.id) return true;
+        if (
+          ot.employee_name &&
+          user?.full_name &&
+          ot.employee_name.trim().toLowerCase() === user.full_name.trim().toLowerCase()
+        )
+          return true;
+        if (
+          ot.employee_name &&
+          user?.name &&
+          ot.employee_name.trim().toLowerCase() === user.name.trim().toLowerCase()
+        )
+          return true;
+        return false;
+      });
+
+      const standaloneOvertimes = userOvertimesList.filter((ot) => {
+        return !combined.some((item) => item.raw_date === ot.date);
+      });
+
+      const overtimeItems = standaloneOvertimes.map((ot) => {
+        const dateObj = parseLocalDate(ot.date);
+        const dayName = !isNaN(dateObj.getTime())
+          ? dateObj.toLocaleDateString('id-ID', { weekday: 'long' })
+          : 'Hari Kerja';
+        const formattedDate = !isNaN(dateObj.getTime())
+          ? dateObj.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })
+          : ot.date;
+
+        return {
+          id: ot.id || `ot-${ot.date}`,
+          type: 'overtime',
+          raw_date: ot.date,
+          date: formattedDate,
+          day: dayName,
+          overtime: ot,
+        };
+      });
+
+      const finalCombined = [...combined, ...overtimeItems].sort((a, b) => {
         const dateA = new Date(a.raw_date || 0).getTime();
         const dateB = new Date(b.raw_date || 0).getTime();
         return dateB - dateA;
       });
 
-      setHistory(combined);
+      setHistory(finalCombined);
     }
 
     fetchAttendance();
 
-    // Listener otomatis pembaruan izin real-time
-    const handleLeaveUpdate = () => {
+    // Listener otomatis pembaruan izin & lembur real-time
+    const handleUpdate = () => {
       fetchAttendance();
     };
-    window.addEventListener('pwa_leave_submitted', handleLeaveUpdate);
-    window.addEventListener('pwa_leave_status_changed', handleLeaveUpdate);
+    window.addEventListener('pwa_leave_submitted', handleUpdate);
+    window.addEventListener('pwa_leave_status_changed', handleUpdate);
+    window.addEventListener('pwa_overtime_updated', handleUpdate);
 
     return () => {
-      window.removeEventListener('pwa_leave_submitted', handleLeaveUpdate);
-      window.removeEventListener('pwa_leave_status_changed', handleLeaveUpdate);
+      window.removeEventListener('pwa_leave_submitted', handleUpdate);
+      window.removeEventListener('pwa_leave_status_changed', handleUpdate);
+      window.removeEventListener('pwa_overtime_updated', handleUpdate);
     };
-  }, [user, todayAttendance]);
+  }, [user, todayAttendance, overtimeRequests]);
 
   return (
     <div className="space-y-3.5 animate-in fade-in duration-200">
@@ -348,12 +394,126 @@ export default function AttendanceHistoryTab() {
               );
             }
 
+            // JIKA TIPE ITEM ADALAH PENGAJUAN LEMBUR STANDALONE (HARI KHUSUS/LIBUR TANPA PRESENSI MESIN)
+            if (h.type === 'overtime') {
+              const ot = h.overtime;
+              const isApproved =
+                (ot.status || '').toLowerCase().includes('setuju') || ot.status === 'approved';
+              const isRejected =
+                (ot.status || '').toLowerCase().includes('tolak') || ot.status === 'rejected';
+              const isPending = !isApproved && !isRejected;
+
+              return (
+                <div
+                  key={h.id}
+                  className={`border rounded-2xl p-3.5 shadow-xs transition space-y-2.5 ${
+                    isApproved
+                      ? 'bg-emerald-50/40 border-emerald-200'
+                      : isPending
+                      ? 'bg-amber-50/40 border-amber-200'
+                      : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                      <div
+                        className={`w-12 h-12 rounded-xl border flex items-center justify-center shrink-0 ${
+                          isApproved
+                            ? 'bg-emerald-100 border-emerald-200 text-emerald-700'
+                            : isPending
+                            ? 'bg-amber-100 border-amber-200 text-amber-700'
+                            : 'bg-rose-100 border-rose-200 text-rose-700'
+                        }`}
+                      >
+                        {isApproved ? (
+                          <Sparkles className="w-5 h-5" />
+                        ) : isPending ? (
+                          <Clock className="w-5 h-5 animate-pulse" />
+                        ) : (
+                          <XCircle className="w-5 h-5" />
+                        )}
+                      </div>
+
+                      <div className="text-left space-y-0.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[10px] font-bold text-slate-500">{h.day},</span>
+                          <h4 className="text-xs font-black text-slate-900">{h.date}</h4>
+                          <span className="text-[9px] font-black px-1.5 py-0.5 rounded-sm bg-orange-100 text-[#F97316]">
+                            Lembur {ot.hours} Jam
+                          </span>
+
+                          {/* Status Badge */}
+                          <span
+                            className={`text-[9px] font-black px-1.5 py-0.5 rounded-sm flex items-center gap-1 ${
+                              isApproved
+                                ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                : isPending
+                                ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                                : 'bg-rose-100 text-rose-800 border border-rose-300'
+                            }`}
+                          >
+                            {isApproved && <CheckCircle className="w-2.5 h-2.5 text-emerald-600" />}
+                            {isPending && <Clock className="w-2.5 h-2.5 text-amber-600 animate-pulse" />}
+                            {isRejected && <XCircle className="w-2.5 h-2.5 text-rose-600" />}
+                            <span>
+                              {isApproved
+                                ? `Disetujui (+Rp ${Number(ot.nominal || 0).toLocaleString('id-ID')})`
+                                : isPending
+                                ? 'Menunggu Keputusan Finance'
+                                : 'Ditolak Finance'}
+                            </span>
+                          </span>
+                        </div>
+
+                        {/* Detail Tugas */}
+                        {ot.reason && (
+                          <p className="text-[11px] text-slate-600 italic">
+                            &ldquo;{ot.reason}&rdquo;
+                          </p>
+                        )}
+
+                        {isRejected && ot.rejection_reason && (
+                          <p className="text-[10px] text-rose-600">
+                            Alasan: &ldquo;{ot.rejection_reason}&rdquo;
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            }
+
             // JIKA TIPE ITEM ADALAH PRESENSI KERJA BIASA
             const isLate = (h.status || '').toLowerCase().includes('terlambat');
             const correction = (lateCorrections || []).find(
               (c) =>
                 (c.attendance_id && c.attendance_id === h.id) ||
                 (c.employee_id === user?.id && c.attendance_date === h.raw_date)
+            );
+
+            // Cek apakah ada pengajuan lembur di tanggal kehadiran ini
+            const userOvertimes = (overtimeRequests || []).filter((ot) => {
+              if (ot.employee_id && user?.id && ot.employee_id === user.id) return true;
+              if (
+                ot.employee_name &&
+                user?.full_name &&
+                ot.employee_name.trim().toLowerCase() === user.full_name.trim().toLowerCase()
+              )
+                return true;
+              if (
+                ot.employee_name &&
+                user?.name &&
+                ot.employee_name.trim().toLowerCase() === user.name.trim().toLowerCase()
+              )
+                return true;
+              return false;
+            });
+            const dateOvertimes = userOvertimes.filter(
+              (ot) => ot.date === h.raw_date || ot.date === h.attendance_date
+            );
+            const approvedOt = dateOvertimes.find(
+              (ot) => (ot.status || '').toLowerCase().includes('setuju') || ot.status === 'approved'
             );
 
             return (
@@ -409,6 +569,17 @@ export default function AttendanceHistoryTab() {
                             Denda Rp 10.000
                           </span>
                         )}
+                        {/* Badge jika lembur disetujui Finance */}
+                        {approvedOt && (
+                          <span className="text-[9px] bg-emerald-100 text-emerald-800 border border-emerald-300 font-black px-1.5 py-0.5 rounded-sm flex items-center gap-1 shadow-2xs">
+                            <Sparkles className="w-2.5 h-2.5 text-emerald-600" />
+                            <span>
+                              Lembur Disetujui: +{approvedOt.hours} Jam
+                              {Number(approvedOt.nominal || 0) > 0 &&
+                                ` (+Rp ${Number(approvedOt.nominal).toLocaleString('id-ID')})`}
+                            </span>
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-3 text-[11px] text-slate-500 font-medium">
@@ -434,6 +605,115 @@ export default function AttendanceHistoryTab() {
                     </div>
                   </div>
                 </div>
+
+                {/* Seksi Informasi Pengajuan Lembur */}
+                {dateOvertimes.length > 0 && (
+                  <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                    {dateOvertimes.map((ot) => {
+                      const isApproved =
+                        (ot.status || '').toLowerCase().includes('setuju') || ot.status === 'approved';
+                      const isRejected =
+                        (ot.status || '').toLowerCase().includes('tolak') || ot.status === 'rejected';
+                      const isPending = !isApproved && !isRejected;
+
+                      if (isApproved) {
+                        return (
+                          <div
+                            key={ot.id}
+                            className="p-2.5 bg-emerald-50 border border-emerald-200/90 rounded-xl flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="flex items-center gap-2">
+                              <div className="w-7 h-7 rounded-lg bg-emerald-500 text-white flex items-center justify-center shrink-0 shadow-2xs">
+                                <Sparkles className="w-4 h-4" />
+                              </div>
+                              <div>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-xs font-black text-emerald-950">
+                                    Lembur Disetujui Finance (+{ot.hours} Jam)
+                                  </span>
+                                  {Number(ot.nominal || 0) > 0 && (
+                                    <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-emerald-600 text-white shadow-2xs">
+                                      +Rp {Number(ot.nominal).toLocaleString('id-ID')}
+                                    </span>
+                                  )}
+                                </div>
+                                {ot.reason && (
+                                  <p className="text-[10px] text-emerald-700 italic mt-0.5">
+                                    Tugas: &ldquo;{ot.reason}&rdquo;
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                            <span className="text-[9px] font-extrabold text-emerald-800 bg-white px-2 py-0.5 rounded-full border border-emerald-200 shrink-0 shadow-2xs">
+                              Masuk Slip Gaji
+                            </span>
+                          </div>
+                        );
+                      }
+
+                      if (isPending) {
+                        return (
+                          <div
+                            key={ot.id}
+                            className="p-2 bg-amber-50/80 border border-amber-200/80 rounded-xl flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="flex items-center gap-2">
+                              <div className="w-6 h-6 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                                <Clock className="w-3.5 h-3.5 animate-pulse" />
+                              </div>
+                              <div>
+                                <p className="text-[11px] font-bold text-amber-950">
+                                  Pengajuan Lembur {ot.hours} Jam{' '}
+                                  <span className="font-normal text-amber-700">
+                                    (Menunggu Keputusan Finance)
+                                  </span>
+                                </p>
+                                {ot.reason && (
+                                  <p className="text-[10px] text-amber-700 italic mt-0.5">
+                                    Tugas: &ldquo;{ot.reason}&rdquo;
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                            <span className="text-[9px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full border border-amber-200 shrink-0">
+                              Menunggu Review
+                            </span>
+                          </div>
+                        );
+                      }
+
+                      if (isRejected) {
+                        return (
+                          <div
+                            key={ot.id}
+                            className="p-2 bg-rose-50/80 border border-rose-200/80 rounded-xl flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="flex items-center gap-2">
+                              <div className="w-6 h-6 rounded-lg bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                                <XCircle className="w-3.5 h-3.5" />
+                              </div>
+                              <div>
+                                <p className="text-[11px] font-bold text-rose-950">
+                                  Pengajuan Lembur {ot.hours} Jam Ditolak
+                                </p>
+                                {ot.rejection_reason && (
+                                  <p className="text-[10px] text-rose-700 italic mt-0.5">
+                                    Alasan: &ldquo;{ot.rejection_reason}&rdquo;
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                            <span className="text-[9px] font-bold text-rose-700 bg-rose-100 px-2 py-0.5 rounded-full border border-rose-200 shrink-0">
+                              Ditolak Finance
+                            </span>
+                          </div>
+                        );
+                      }
+
+                      return null;
+                    })}
+                  </div>
+                )}
 
                 {/* Seksi Aksi Koreksi Keterlambatan */}
                 {isLate && (
