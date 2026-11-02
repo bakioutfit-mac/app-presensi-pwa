@@ -211,7 +211,14 @@ export default function PayslipPrintModal({
                 </div>
                 <div className="p-3 space-y-1.5 flex-1 text-[11px]">
                   <div className="flex justify-between text-slate-700">
-                    <span>Gaji Pokok</span>
+                    <div>
+                      <span>Gaji Pokok</span>
+                      {slip.attended_days !== undefined && Number(slip.attended_days) < 26 && (
+                        <span className="text-[10px] text-slate-500 block">
+                          ({slip.attended_days}/26 Hari)
+                        </span>
+                      )}
+                    </div>
                     <span className="font-semibold">{formatRupiah(basicSalary)}</span>
                   </div>
                   {childAllowance > 0 && (

@@ -211,6 +211,8 @@ export default function OwnerFinanceTab({ user, onBack, showToast }) {
             period: p.period,
             period_range: p.period_range || detail.period_range || p.period,
             payment_date: p.payment_date || detail.payment_date || '',
+            master_basic_salary: Number(detail.master_basic_salary ?? detail.basic_salary ?? p.basic_salary ?? 0),
+            attended_days: detail.attended_days !== undefined ? detail.attended_days : 26,
             basic_salary: Number(detail.basic_salary ?? p.basic_salary ?? 0),
             child_allowance: Number(detail.child_allowance ?? 0),
             spouse_allowance: Number(detail.spouse_allowance ?? 0),
@@ -264,6 +266,8 @@ export default function OwnerFinanceTab({ user, onBack, showToast }) {
               period: item.period,
               period_range: item.period_range || item.period,
               payment_date: item.payment_date || '',
+              master_basic_salary: Number(item.master_basic_salary ?? item.basic_salary ?? 0),
+              attended_days: item.attended_days !== undefined ? item.attended_days : 26,
               basic_salary: Number(item.basic_salary ?? 0),
               child_allowance: Number(item.child_allowance ?? 0),
               spouse_allowance: Number(item.spouse_allowance ?? 0),
@@ -743,7 +747,14 @@ export default function OwnerFinanceTab({ user, onBack, showToast }) {
                           </div>
 
                           <div className="flex justify-between text-xs text-slate-700 pt-1">
-                            <span>Gaji Pokok</span>
+                            <div>
+                              <span>Gaji Pokok</span>
+                              {slip.attended_days !== undefined && Number(slip.attended_days) < 26 && (
+                                <span className="text-[10px] text-blue-600 font-semibold block">
+                                  ({slip.attended_days}/26 Hari)
+                                </span>
+                              )}
+                            </div>
                             <span className="font-semibold">{formatRupiah(slip.basic_salary)}</span>
                           </div>
                           <div className="flex justify-between text-xs text-slate-700">

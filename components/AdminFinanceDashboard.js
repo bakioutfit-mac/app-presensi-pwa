@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Banknote,
   MapPin,
@@ -36,12 +36,15 @@ import {
   Sparkles,
   Calendar,
   CalendarCheck,
+  Upload,
+  Download,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 import { formatRupiah, CurrencyInput, fetchEmployeeSalaries, saveEmployeeSalaries } from '@/lib/currency';
 import { getPeriodFromDate, formatIndonesianDate } from '@/lib/date';
 import PayslipPrintModal from './PayslipPrintModal';
+import ImportSalaryCSVModal from './ImportSalaryCSVModal';
 import { getOvertimeRateByPosition } from '@/lib/overtimeRates';
 import FinanceAttendanceAuditTab from './tabs/finance/FinanceAttendanceAuditTab';
 
@@ -142,6 +145,8 @@ export default function AdminFinanceDashboard({ onBack }) {
     branch: 'LazyBloom',
     period: `${MONTHS[new Date().getMonth()] || 'September'} ${new Date().getFullYear()}`,
     // Komponen Pendapatan
+    master_basic_salary: 0,
+    attended_days: 26,
     basic_salary: 0,
     child_allowance: 0,
     spouse_allowance: 0,
@@ -174,6 +179,13 @@ export default function AdminFinanceDashboard({ onBack }) {
   const [masterSearchQuery, setMasterSearchQuery] = useState('');
   const [editingStaffSalary, setEditingStaffSalary] = useState(null);
   const [savingMaster, setSavingMaster] = useState(false);
+
+  // State Import CSV
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [importFileName, setImportFileName] = useState('');
+  const [importPreviewRows, setImportPreviewRows] = useState([]);
+  const [isImporting, setIsImporting] = useState(false);
+  const fileInputRef = useRef(null);
 
   // Helper mendapatkan periode bulan sebelumnya
   const getPreviousPeriod = (m, y) => {
@@ -333,6 +345,8 @@ export default function AdminFinanceDashboard({ onBack }) {
                 employee_name: p.employees?.full_name || detail.employee_name || 'Staf',
                 branch: p.employees?.branch || detail.branch || 'LazyBloom',
                 period: p.period,
+                master_basic_salary: detail.master_basic_salary ?? detail.basic_salary ?? p.basic_salary ?? 0,
+                attended_days: detail.attended_days !== undefined ? detail.attended_days : 26,
                 basic_salary: detail.basic_salary ?? p.basic_salary,
                 child_allowance: detail.child_allowance ?? 0,
                 spouse_allowance: detail.spouse_allowance ?? 0,
@@ -422,6 +436,8 @@ export default function AdminFinanceDashboard({ onBack }) {
         employee_id: existingSlip.employee_id,
         branch: existingSlip.branch || branch,
         period: targetPeriod,
+        master_basic_salary: existingSlip.master_basic_salary || existingSlip.basic_salary || 0,
+        attended_days: existingSlip.attended_days !== undefined ? existingSlip.attended_days : 26,
         basic_salary: existingSlip.basic_salary ?? 0,
         child_allowance: existingSlip.child_allowance ?? 0,
         spouse_allowance: existingSlip.spouse_allowance ?? 0,
@@ -494,7 +510,6 @@ export default function AdminFinanceDashboard({ onBack }) {
                       for (let d = s; d <= e; d += 86400000) {
                          if (d >= cutStart && d <= cutEnd) {
                             workedDays++;
-                      paidLeaveDays++;
                             paidLeaveDays++;
                          }
                       }
@@ -513,8 +528,7 @@ export default function AdminFinanceDashboard({ onBack }) {
 
               if (attRecords && attRecords.length > 0) {
                 presentDays = attRecords.length;
-                presentDays = attRecords.length;
-          workedDays += attRecords.length;
+                workedDays += attRecords.length;
                 attRecords.forEach((a) => {
                   const isLate = typeof a.status === 'string' && a.status.toLowerCase().includes('terlambat');
                   const isExcused = approvedLateDates.has(a.attendance_date);
@@ -531,13 +545,17 @@ export default function AdminFinanceDashboard({ onBack }) {
       }
 
       setAutoLateCount(lateTimes);
-    setAttendanceSummaryText(`Kehadiran: ${presentDays} hari, Izin Berbayar: ${paidLeaveDays} hari. (Total Dihitung: ${workedDays}/26)`);
       setAttendanceSummaryText(`Kehadiran: ${presentDays} hari, Izin Berbayar: ${paidLeaveDays} hari. (Total Dihitung: ${workedDays}/26)`);
       
-      let masterBasic = (pkg && Number(pkg.basic_salary) > 0) ? Number(pkg.basic_salary) : Number(prevSlip?.basic_salary ?? 0);
+      let masterBasic = (pkg && Number(pkg.basic_salary) > 0)
+        ? Number(pkg.basic_salary)
+        : Number(prevSlip?.master_basic_salary || prevSlip?.basic_salary || 0);
+
+      // Default hari hadir: ambil dari workedDays jika ada record presensi/izin, jika tidak ada riwayat sama sekali default 26
+      const defaultDays = (empId && (presentDays > 0 || paidLeaveDays > 0)) ? workedDays : 26;
       let calculatedBasic = masterBasic;
-      if (workedDays > 0 && workedDays < 26) {
-         calculatedBasic = Math.round((masterBasic / 26) * workedDays);
+      if (defaultDays < 26) {
+        calculatedBasic = Math.round((masterBasic / 26) * defaultDays);
       }
 
       setNewSalary({
@@ -546,6 +564,8 @@ export default function AdminFinanceDashboard({ onBack }) {
         employee_id: empId,
         branch: staff?.branch || branch,
         period: targetPeriod,
+        master_basic_salary: masterBasic,
+        attended_days: defaultDays,
         basic_salary: calculatedBasic,
         child_allowance: (pkg && pkg.child_allowance !== undefined) ? pkg.child_allowance : (prevSlip?.child_allowance ?? 0),
         spouse_allowance: (pkg && pkg.spouse_allowance !== undefined) ? pkg.spouse_allowance : (prevSlip?.spouse_allowance ?? 0),
@@ -581,6 +601,8 @@ export default function AdminFinanceDashboard({ onBack }) {
         branch: newBranch,
         employee_name: '',
         employee_id: null,
+        master_basic_salary: 0,
+        attended_days: 26,
         basic_salary: 0,
         child_allowance: 0,
         spouse_allowance: 0,
@@ -608,7 +630,7 @@ export default function AdminFinanceDashboard({ onBack }) {
     
     // Prepare CSV data
     const headers = [
-      "Nama Pegawai", "Cabang/Outlet", "Periode", "Cut-Off (Tgl Gajian)",
+      "Periode", "Nama Pegawai", "Cabang/Outlet", "Hari Hadir", "Cut-Off (Tgl Gajian)",
       "Gaji Pokok", "Tj. Jabatan", "Tj. Anak", "Tj. Istri", "Uang Makan", "Tj. Kedisiplinan", "Uang Lembur", "Insentif Tambahan",
       "Potongan Kehadiran", "Potongan Disiplin/Lain", "Potongan Uang Makan", "Cash Bon",
       "TAKE HOME PAY"
@@ -623,11 +645,12 @@ export default function AdminFinanceDashboard({ onBack }) {
       const thp = totalPendapatan - totalPotongan;
       
       return [
+        slip.period,
         slip.employee_name,
         slip.branch || "-",
-        slip.period,
+        slip.attended_days !== undefined ? slip.attended_days : 26,
         `Tgl ${payday}`,
-        slip.basic_salary || 0,
+        slip.master_basic_salary || slip.basic_salary || 0,
         slip.position_allowance || 0,
         slip.child_allowance || 0,
         slip.spouse_allowance || 0,
@@ -651,6 +674,458 @@ export default function AdminFinanceDashboard({ onBack }) {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+  };
+
+  // Unduh Template Spreadsheet CSV Siap Pakai
+  const handleDownloadCSVTemplate = () => {
+    const templateHeaders = [
+      "Periode",
+      "Nama Pegawai",
+      "Hari Hadir",
+      "Gaji Pokok",
+      "Tj Jabatan",
+      "Tj Anak",
+      "Tj Istri",
+      "Uang Makan",
+      "Tj Kedisiplinan",
+      "Uang Lembur",
+      "Insentif Tambahan",
+      "Potongan Kehadiran",
+      "Potongan Disiplin",
+      "Potongan Uang Makan",
+      "Cash Bon"
+    ];
+
+    const targetPeriod = `${salaryMonth} ${salaryYear}`;
+    const sampleStaff = employeesList.length > 0 ? employeesList : [
+      { full_name: 'Budi Santoso' },
+      { full_name: 'Siti Rahma' },
+      { full_name: 'Ahmad Fauzi' },
+    ];
+
+    const sampleRows = sampleStaff.map((emp) => {
+      const pkg = employeeSalaries[emp.id] || employeeSalaries[emp.full_name] || {};
+      return [
+        targetPeriod,
+        emp.full_name,
+        26,
+        pkg.basic_salary || 2500000,
+        pkg.position_allowance || 0,
+        pkg.child_allowance || 0,
+        pkg.spouse_allowance || 0,
+        pkg.meal_allowance || 0,
+        pkg.discipline_allowance || 0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ].map(v => `"${v}"`).join(",");
+    });
+
+    const csvContent = "data:text/csv;charset=utf-8," + [templateHeaders.join(","), ...sampleRows].join("\n");
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement("a");
+    link.setAttribute("href", encodedUri);
+    link.setAttribute("download", `Template_Import_Gaji_${salaryMonth}_${salaryYear}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  // Helper parsing angka dari berbagai format spreadsheet (Rp, titik, koma)
+  const parseNumericValue = (val) => {
+    if (typeof val === 'number') return val;
+    if (!val) return 0;
+    let str = String(val).trim().replace(/Rp/gi, '').trim();
+    if (str === '-' || str === '') return 0;
+    if (str.includes('.') && !str.includes(',')) {
+      const parts = str.split('.');
+      if (parts.length > 2 || (parts.length === 2 && parts[1].length === 3)) {
+        str = str.replace(/\./g, '');
+      }
+    } else if (str.includes(',') && !str.includes('.')) {
+      const parts = str.split(',');
+      if (parts.length > 2 || (parts.length === 2 && parts[1].length === 3)) {
+        str = str.replace(/,/g, '');
+      } else {
+        str = str.replace(',', '.');
+      }
+    } else if (str.includes('.') && str.includes(',')) {
+      if (str.lastIndexOf(',') > str.lastIndexOf('.')) {
+        str = str.replace(/\./g, '').replace(',', '.');
+      } else {
+        str = str.replace(/,/g, '');
+      }
+    }
+    const num = parseFloat(str);
+    return isNaN(num) ? 0 : Math.round(num);
+  };
+
+  // Handler saat file CSV dipilih
+  const handleFileSelect = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setImportFileName(file.name);
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      try {
+        const text = event.target?.result;
+        if (typeof text !== 'string') return;
+
+        const lines = text.split(/\r?\n/).filter((line) => line.trim() !== '');
+        if (lines.length < 2) {
+          alert('File CSV kosong atau tidak memiliki baris data!');
+          return;
+        }
+
+        const headerLine = lines[0];
+        let delimiter = ',';
+        const semicolonCount = (headerLine.match(/;/g) || []).length;
+        const commaCount = (headerLine.match(/,/g) || []).length;
+        if (semicolonCount > commaCount) {
+          delimiter = ';';
+        }
+
+        const parseLine = (line) => {
+          const result = [];
+          let current = '';
+          let inQuotes = false;
+          for (let i = 0; i < line.length; i++) {
+            const char = line[i];
+            if (char === '"') {
+              if (inQuotes && line[i + 1] === '"') {
+                current += '"';
+                i++;
+              } else {
+                inQuotes = !inQuotes;
+              }
+            } else if (char === delimiter && !inQuotes) {
+              result.push(current.trim());
+              current = '';
+            } else {
+              current += char;
+            }
+          }
+          result.push(current.trim());
+          return result;
+        };
+
+        const rawHeaders = parseLine(lines[0]);
+        const cleanHeaders = rawHeaders.map((h) =>
+          h.toLowerCase().replace(/[^a-z0-9]/g, '')
+        );
+
+        const findColumnIndex = (keywords) => {
+          return cleanHeaders.findIndex((h) =>
+            keywords.some((k) => h.includes(k))
+          );
+        };
+
+        const idxPeriod = findColumnIndex(['periode', 'bulan', 'period']);
+        const idxName = findColumnIndex(['namapegawai', 'namakaryawan', 'namastaf', 'nama', 'karyawan', 'staf', 'pegawai', 'employee']);
+        const idxDays = findColumnIndex(['harihadir', 'hadir', 'hari', 'jumlahhadir', 'days', 'attendeddays']);
+        const idxBasic = findColumnIndex(['gajipokok', 'pokok', 'gapok', 'basicsalary', 'masterbasicsalary']);
+        const idxPos = findColumnIndex(['tjjabatan', 'tunjanganjabatan', 'jabatan', 'positionallowance']);
+        const idxChild = findColumnIndex(['tjanak', 'tunjangananak', 'anak', 'childallowance']);
+        const idxSpouse = findColumnIndex(['tjistri', 'tunjanganistri', 'istri', 'spouseallowance']);
+        const idxMeal = findColumnIndex(['uangmakan', 'makan', 'mealallowance', 'attendanceallowance']);
+        const idxDisc = findColumnIndex(['tjkedisiplinan', 'kedisiplinan', 'disiplin', 'disciplineallowance']);
+        const idxOt = findColumnIndex(['uanglembur', 'lembur', 'overtime', 'overtimepay']);
+        const idxPlusDay = findColumnIndex(['insentiftambahan', 'insentif', 'plusday', 'plusdaypay', 'tambahan']);
+        const idxAttDed = findColumnIndex(['potongankehadiran', 'potonganhadir', 'attendancededuction']);
+        const idxDiscDed = findColumnIndex(['potongandisiplin', 'denda', 'terlambat', 'disciplinededuction']);
+        const idxMealDed = findColumnIndex(['potonganuangmakan', 'potonganmakan', 'mealdeduction']);
+        const idxCashBon = findColumnIndex(['cashbon', 'kasbon', 'potongancashbon', 'potonganlain', 'deductions']);
+
+        if (idxName === -1) {
+          alert('Kolom "Nama Pegawai" tidak ditemukan di file CSV. Harap pastikan header kolom sudah benar atau unduh template CSV.');
+          return;
+        }
+
+        const parsedRows = [];
+        for (let i = 1; i < lines.length; i++) {
+          const values = parseLine(lines[i]);
+          if (values.length === 0 || (values.length === 1 && !values[0])) continue;
+
+          const rawName = (idxName !== -1 ? values[idxName] : '')?.trim() || '';
+          if (!rawName) continue;
+
+          const matchedEmp = employeesList.find((e) => {
+            const cleanEmp = (e.full_name || '').toLowerCase().trim();
+            const cleanTarget = rawName.toLowerCase().trim();
+            return cleanEmp === cleanTarget || cleanEmp.includes(cleanTarget) || cleanTarget.includes(cleanEmp);
+          });
+
+          const rowPeriod = (idxPeriod !== -1 && values[idxPeriod]?.trim())
+            ? values[idxPeriod].trim()
+            : `${salaryMonth} ${salaryYear}`;
+
+          const rawDays = idxDays !== -1 ? values[idxDays]?.trim() : '';
+          const attendedDays = rawDays !== '' && !isNaN(Number(rawDays)) ? Number(rawDays) : 26;
+
+          const masterBasic = idxBasic !== -1 ? parseNumericValue(values[idxBasic]) : (matchedEmp ? (employeeSalaries[matchedEmp.id]?.basic_salary || 0) : 0);
+          const calculatedBasic = attendedDays >= 26 ? masterBasic : Math.round((masterBasic / 26) * attendedDays);
+
+          const posAllowance = idxPos !== -1 ? parseNumericValue(values[idxPos]) : 0;
+          const childAllowance = idxChild !== -1 ? parseNumericValue(values[idxChild]) : 0;
+          const spouseAllowance = idxSpouse !== -1 ? parseNumericValue(values[idxSpouse]) : 0;
+          const mealAllowance = idxMeal !== -1 ? parseNumericValue(values[idxMeal]) : 0;
+          const discAllowance = idxDisc !== -1 ? parseNumericValue(values[idxDisc]) : 0;
+          const overtimePay = idxOt !== -1 ? parseNumericValue(values[idxOt]) : 0;
+          const plusDayPay = idxPlusDay !== -1 ? parseNumericValue(values[idxPlusDay]) : 0;
+
+          const attDeduction = idxAttDed !== -1 ? parseNumericValue(values[idxAttDed]) : 0;
+          const discDeduction = idxDiscDed !== -1 ? parseNumericValue(values[idxDiscDed]) : 0;
+          const mealDeduction = idxMealDed !== -1 ? parseNumericValue(values[idxMealDed]) : 0;
+          const cashBon = idxCashBon !== -1 ? parseNumericValue(values[idxCashBon]) : 0;
+
+          const totalAllowances = childAllowance + spouseAllowance + posAllowance + mealAllowance + discAllowance + overtimePay + plusDayPay;
+          const totalDeductions = attDeduction + discDeduction + mealDeduction + cashBon;
+          const netSalary = calculatedBasic + totalAllowances - totalDeductions;
+
+          const existingSlip = matchedEmp ? findExistingSlip(matchedEmp.id, matchedEmp.full_name, rowPeriod) : null;
+
+          const isValid = Boolean(matchedEmp);
+          let validationError = '';
+          if (!matchedEmp) {
+            validationError = `Staf "${rawName}" tidak ditemukan`;
+          }
+
+          parsedRows.push({
+            employee: matchedEmp || null,
+            employee_name: matchedEmp ? matchedEmp.full_name : rawName,
+            period: rowPeriod,
+            attended_days: attendedDays,
+            master_basic_salary: masterBasic,
+            basic_salary: calculatedBasic,
+            position_allowance: posAllowance,
+            child_allowance: childAllowance,
+            spouse_allowance: spouseAllowance,
+            meal_allowance: mealAllowance,
+            discipline_allowance: discAllowance,
+            overtime_pay: overtimePay,
+            plus_day_pay: plusDayPay,
+            attendance_deduction: attDeduction,
+            discipline_deduction: discDeduction,
+            meal_deduction: mealDeduction,
+            cash_bon: cashBon,
+            total_allowances: totalAllowances,
+            total_deductions: totalDeductions,
+            net_salary: netSalary,
+            isExisting: Boolean(existingSlip),
+            existingSlipId: existingSlip?.id || null,
+            isValid,
+            validationError,
+          });
+        }
+
+        if (parsedRows.length === 0) {
+          alert('Tidak ada baris data gaji yang dapat dibaca dari file CSV.');
+          return;
+        }
+
+        setImportPreviewRows(parsedRows);
+        setIsImportModalOpen(true);
+      } catch (err) {
+        console.error('Error reading CSV:', err);
+        alert(`Gagal membaca file CSV: ${err.message}`);
+      } finally {
+        if (e.target) e.target.value = '';
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  // Simpan data hasil import CSV ke Supabase & persistent detail cache
+  const handleConfirmImport = async (validRows) => {
+    if (!validRows || validRows.length === 0) return;
+    setIsImporting(true);
+    let successCount = 0;
+
+    try {
+      let savedDetails = {};
+      if (typeof window !== 'undefined') {
+        try {
+          savedDetails = JSON.parse(localStorage.getItem('pwa_payslips_detail') || '{}');
+        } catch (e) {}
+      }
+
+      try {
+        const { data: remoteData } = await supabase
+          .from('admin_settings')
+          .select('description')
+          .eq('role', 'payslips_detail')
+          .single();
+        if (remoteData?.description) {
+          const remoteDetails = JSON.parse(remoteData.description);
+          savedDetails = { ...savedDetails, ...remoteDetails };
+        }
+      } catch (e) {}
+
+      let updatedSalaryList = [...salaryList];
+
+      for (const row of validRows) {
+        const emp = row.employee;
+        if (!emp || !emp.id) continue;
+
+        const targetPeriod = row.period || `${salaryMonth} ${salaryYear}`;
+        const attendedDays = row.attended_days !== undefined ? Number(row.attended_days) : 26;
+        const masterBasic = Number(row.master_basic_salary || 0);
+        const finalBasic = attendedDays >= 26 ? masterBasic : Math.round((masterBasic / 26) * attendedDays);
+
+        const child = Number(row.child_allowance || 0);
+        const spouse = Number(row.spouse_allowance || 0);
+        const pos = Number(row.position_allowance || 0);
+        const meal = Number(row.meal_allowance || 0);
+        const disc = Number(row.discipline_allowance || 0);
+        const ot = Number(row.overtime_pay || 0);
+        const plusDay = Number(row.plus_day_pay || 0);
+
+        const attDed = Number(row.attendance_deduction || 0);
+        const discDed = Number(row.discipline_deduction || 0);
+        const mealDed = Number(row.meal_deduction || 0);
+        const cashBon = Number(row.cash_bon || 0);
+
+        const net = (finalBasic + child + spouse + pos + meal + disc + ot + plusDay) -
+                    (attDed + discDed + mealDed + cashBon);
+
+        const totalAllowances = child + spouse + pos + disc;
+        const totalDeductions = attDed + discDed + mealDed + cashBon;
+
+        const basePayload = {
+          employee_id: emp.id,
+          period: targetPeriod,
+          basic_salary: finalBasic,
+          attendance_allowance: meal,
+          transport_allowance: totalAllowances,
+          overtime_pay: ot,
+          deductions: totalDeductions,
+          net_salary: net,
+          is_released: false,
+        };
+
+        const existingSlip = findExistingSlip(emp.id, emp.full_name, targetPeriod);
+        let savedId = existingSlip ? existingSlip.id : null;
+
+        if (existingSlip) {
+          const { error: updErr } = await supabase
+            .from('payslips')
+            .update(basePayload)
+            .eq('id', existingSlip.id);
+          if (updErr) console.warn('Supabase update err on import:', updErr);
+          savedId = existingSlip.id;
+        } else {
+          const { data: inserted, error: insErr } = await supabase
+            .from('payslips')
+            .insert(basePayload)
+            .select('*, employees(full_name, branch)')
+            .single();
+
+          if (!insErr && inserted) {
+            savedId = inserted.id;
+          } else {
+            savedId = `imp-${emp.id}-${Date.now()}`;
+          }
+        }
+
+        if (emp.id && typeof emp.id === 'string' && emp.id.includes('-')) {
+          await supabase
+            .from('payslips')
+            .delete()
+            .eq('employee_id', emp.id)
+            .eq('period', targetPeriod)
+            .neq('id', savedId);
+        }
+
+        const item = {
+          id: savedId,
+          employee_id: emp.id,
+          employee_name: emp.full_name,
+          branch: emp.branch || 'LazyBloom',
+          period: targetPeriod,
+          master_basic_salary: masterBasic,
+          attended_days: attendedDays,
+          basic_salary: finalBasic,
+          child_allowance: child,
+          spouse_allowance: spouse,
+          position_allowance: pos,
+          meal_allowance: meal,
+          discipline_allowance: disc,
+          overtime_pay: ot,
+          plus_day_count: 0,
+          plus_day_pay: plusDay,
+          plus_day_note: '',
+          meal_deduction: mealDed,
+          attendance_deduction: attDed,
+          discipline_deduction: discDed,
+          cash_bon: cashBon,
+          net_salary: net,
+          is_released: false,
+          created_at: new Date().toISOString(),
+        };
+
+        const targetEmpName = (emp.full_name || '').toLowerCase().trim();
+        const pClean = targetPeriod.toLowerCase().trim();
+        for (const [k, v] of Object.entries(savedDetails)) {
+          const vEmpName = (v.employee_name || '').toLowerCase().trim();
+          const vPeriod = (v.period || '').toLowerCase().trim();
+          const sameEmp = (v.employee_id && emp.id && v.employee_id === emp.id) || (vEmpName === targetEmpName);
+          if (sameEmp && vPeriod === pClean) {
+            delete savedDetails[k];
+          }
+        }
+        savedDetails[savedId] = item;
+
+        const existingIdx = updatedSalaryList.findIndex((s) => {
+          const sameId = s.id === savedId;
+          const sameEmp = (s.employee_id && emp.id && s.employee_id === emp.id) ||
+            ((s.employee_name || '').toLowerCase().trim() === targetEmpName);
+          const sameP = (s.period || '').toLowerCase().trim() === pClean;
+          return sameId || (sameEmp && sameP);
+        });
+
+        if (existingIdx >= 0) {
+          updatedSalaryList[existingIdx] = item;
+        } else {
+          updatedSalaryList.unshift(item);
+        }
+
+        successCount++;
+      }
+
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('pwa_payslips_detail', JSON.stringify(savedDetails));
+        window.dispatchEvent(new Event('pwa_payslips_detail_updated'));
+      }
+
+      await supabase.from('admin_settings').upsert({
+        role: 'payslips_detail',
+        pin: '000000',
+        name: 'Detail Komponen Payslips',
+        description: JSON.stringify(savedDetails),
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'role' });
+
+      setSalaryList(deduplicateList(updatedSalaryList));
+      setSalaryMsg({
+        type: 'success',
+        text: `Berhasil mengimpor ${successCount} slip gaji dari spreadsheet CSV!`,
+      });
+      setIsImportModalOpen(false);
+      setImportPreviewRows([]);
+    } catch (err) {
+      console.error('Confirm import error:', err);
+      setSalaryMsg({
+        type: 'error',
+        text: `Gagal mengimpor data slip gaji: ${err.message}`,
+      });
+    } finally {
+      setIsImporting(false);
+    }
   };
 
   // Handler saat nama karyawan di dropdown form slip gaji dipilih
@@ -755,14 +1230,17 @@ export default function AdminFinanceDashboard({ onBack }) {
     
     setAutoLateCount(lateTimes);
     
-    let masterBasic = Number(pkg?.basic_salary || newSalary.basic_salary || 0);
+    let masterBasic = Number(pkg?.basic_salary || newSalary.master_basic_salary || newSalary.basic_salary || 0);
+    const daysCount = workedDays > 0 ? workedDays : 26;
     let calculatedBasic = masterBasic;
-    if (workedDays > 0 && workedDays < 26) {
-       calculatedBasic = Math.round((masterBasic / 26) * workedDays);
+    if (daysCount < 26) {
+       calculatedBasic = Math.round((masterBasic / 26) * daysCount);
     }
     
     setNewSalary(prev => ({
       ...prev,
+      master_basic_salary: masterBasic,
+      attended_days: daysCount,
       basic_salary: calculatedBasic,
       overtime_pay: approvedOtSum,
       discipline_deduction: autoLateFee
@@ -784,9 +1262,14 @@ export default function AdminFinanceDashboard({ onBack }) {
       });
       return;
     }
+    const copiedMasterBasic = prevSlip.master_basic_salary ?? prevSlip.basic_salary ?? newSalary.master_basic_salary ?? newSalary.basic_salary;
+    const currentAttendedDays = newSalary.attended_days !== undefined ? Number(newSalary.attended_days) : 26;
+    const calculatedBasic = currentAttendedDays >= 26 ? copiedMasterBasic : Math.round((copiedMasterBasic / 26) * currentAttendedDays);
+
     setNewSalary((prev) => ({
       ...prev,
-      basic_salary: prevSlip.basic_salary ?? prev.basic_salary,
+      master_basic_salary: copiedMasterBasic,
+      basic_salary: calculatedBasic,
       child_allowance: prevSlip.child_allowance ?? prev.child_allowance,
       spouse_allowance: prevSlip.spouse_allowance ?? prev.spouse_allowance,
       position_allowance: prevSlip.position_allowance ?? prev.position_allowance,
@@ -925,10 +1408,11 @@ export default function AdminFinanceDashboard({ onBack }) {
           }
         } catch (e) {}
 
-        let masterBasic = Number(prevSlip?.basic_salary ?? pkg?.basic_salary ?? 2000000);
+        let masterBasic = Number(prevSlip?.master_basic_salary ?? prevSlip?.basic_salary ?? pkg?.basic_salary ?? 2000000);
+        const daysCount = workedDays > 0 ? workedDays : 26;
         let calculatedBasic = masterBasic;
-        if (workedDays > 0 && workedDays < 26) {
-           calculatedBasic = Math.round((masterBasic / 26) * workedDays);
+        if (daysCount < 26) {
+           calculatedBasic = Math.round((masterBasic / 26) * daysCount);
         }
 
         const finalBasic = calculatedBasic;
@@ -962,6 +1446,8 @@ export default function AdminFinanceDashboard({ onBack }) {
           employee_name: emp.full_name,
           branch: emp.branch,
           period: targetPeriod,
+          master_basic_salary: masterBasic,
+          attended_days: daysCount,
           basic_salary: finalBasic,
           child_allowance: child,
           spouse_allowance: spouse,
@@ -1076,6 +1562,8 @@ export default function AdminFinanceDashboard({ onBack }) {
       employee_id: slip.employee_id,
       branch: slip.branch,
       period: slip.period,
+      master_basic_salary: slip.master_basic_salary || slip.basic_salary || 0,
+      attended_days: slip.attended_days !== undefined ? slip.attended_days : 26,
       basic_salary: slip.basic_salary ?? 0,
       child_allowance: slip.child_allowance ?? 0,
       spouse_allowance: slip.spouse_allowance ?? 0,
@@ -1215,6 +1703,8 @@ export default function AdminFinanceDashboard({ onBack }) {
       employee_name: targetEmployee.full_name,
       branch: targetEmployee.branch || newSalary.branch,
       period: newSalary.period,
+      master_basic_salary: Number(newSalary.master_basic_salary || newSalary.basic_salary || 0),
+      attended_days: newSalary.attended_days !== undefined ? Number(newSalary.attended_days) : 26,
       basic_salary: Number(newSalary.basic_salary || 0),
       child_allowance: Number(newSalary.child_allowance || 0),
       spouse_allowance: Number(newSalary.spouse_allowance || 0),
@@ -2437,6 +2927,35 @@ export default function AdminFinanceDashboard({ onBack }) {
                   <FileText className="w-3.5 h-3.5" />
                   <span>Export Laporan</span>
                 </button>
+
+                {/* Input File Tersembunyi untuk Import CSV */}
+                <input
+                  type="file"
+                  ref={fileInputRef}
+                  onChange={handleFileSelect}
+                  accept=".csv,text/csv"
+                  className="hidden"
+                />
+
+                <button
+                  type="button"
+                  onClick={handleDownloadCSVTemplate}
+                  className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-black rounded-xl flex items-center gap-1 shadow-xs transition cursor-pointer border border-slate-300"
+                  title="Unduh format spreadsheet CSV kosong yang siap diisi"
+                >
+                  <Download className="w-3.5 h-3.5 text-slate-600" />
+                  <span>Template CSV</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black rounded-xl flex items-center gap-1.5 shadow-xs transition cursor-pointer"
+                  title="Import slip gaji dari file spreadsheet CSV"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Import CSV</span>
+                </button>
               </div>
             </div>
 
@@ -2638,7 +3157,14 @@ export default function AdminFinanceDashboard({ onBack }) {
                         {/* Chips Nilai Tetap & Otomatis */}
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[10px]">
                           <div className="bg-white p-2 rounded-lg border border-blue-100">
-                            <span className="text-[8px] text-slate-400 font-bold block">Gaji Pokok</span>
+                            <div className="flex items-center justify-between">
+                              <span className="text-[8px] text-slate-400 font-bold block">Gaji Pokok</span>
+                              {newSalary.attended_days !== undefined && Number(newSalary.attended_days) < 26 && (
+                                <span className="text-[8px] font-extrabold text-blue-600 bg-blue-50 border border-blue-150 px-1 rounded">
+                                  {newSalary.attended_days}/26 Hari
+                                </span>
+                              )}
+                            </div>
                             <span className="font-black text-slate-800">
                               Rp {Number(newSalary.basic_salary || 0).toLocaleString('id-ID')}
                             </span>
@@ -2730,12 +3256,69 @@ export default function AdminFinanceDashboard({ onBack }) {
                               </div>
                             )}
                             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                              {/* 1. Hari Hadir */}
                               <div>
-                                <label className="block text-[8px] font-bold text-slate-500 mb-0.5">Gaji Pokok</label>
+                                <div className="flex items-center justify-between mb-0.5">
+                                  <label className="block text-[8px] font-bold text-slate-500">Hari Hadir</label>
+                                  <span className="text-[8px] font-bold text-blue-600">/ 26 Hari</span>
+                                </div>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max="31"
+                                  value={newSalary.attended_days !== undefined ? newSalary.attended_days : 26}
+                                  onChange={(e) => {
+                                    const days = Math.max(0, parseInt(e.target.value, 10) || 0);
+                                    const master = Number(newSalary.master_basic_salary || newSalary.basic_salary || 0);
+                                    const calculated = days >= 26 ? master : Math.round((master / 26) * days);
+                                    setNewSalary((prev) => ({
+                                      ...prev,
+                                      attended_days: days,
+                                      basic_salary: calculated,
+                                    }));
+                                  }}
+                                  className="w-full bg-blue-50/50 border border-blue-300 focus:border-blue-500 focus:ring-1 focus:ring-blue-400 rounded-lg px-2 py-1 text-xs font-bold text-blue-900"
+                                  placeholder="26"
+                                />
+                              </div>
+
+                              {/* 2. Gaji Pokok Penuh (Standar 26 Hari) */}
+                              <div>
+                                <label className="block text-[8px] font-bold text-slate-500 mb-0.5">Gaji Pokok (1 Bln Penuh)</label>
+                                <CurrencyInput
+                                  value={newSalary.master_basic_salary || newSalary.basic_salary}
+                                  onChange={(val) => {
+                                    const days = newSalary.attended_days !== undefined ? Number(newSalary.attended_days) : 26;
+                                    const calculated = days >= 26 ? val : Math.round((val / 26) * days);
+                                    setNewSalary((prev) => ({
+                                      ...prev,
+                                      master_basic_salary: val,
+                                      basic_salary: calculated,
+                                    }));
+                                  }}
+                                  className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2 py-1 text-xs font-semibold text-slate-700"
+                                  placeholder="Rp 0"
+                                />
+                              </div>
+
+                              {/* 3. Gaji Pokok Diterima (Dihitung Sesuai Kehadiran) */}
+                              <div>
+                                <div className="flex items-center justify-between mb-0.5">
+                                  <label className="block text-[8px] font-bold text-slate-500">Gaji Pokok Diterima</label>
+                                  {newSalary.attended_days !== undefined && Number(newSalary.attended_days) < 26 ? (
+                                    <span className="text-[8px] font-extrabold text-amber-700 bg-amber-50 border border-amber-200 px-1 rounded">
+                                      {newSalary.attended_days}/26 Hari
+                                    </span>
+                                  ) : (
+                                    <span className="text-[8px] font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1 rounded">
+                                      Penuh
+                                    </span>
+                                  )}
+                                </div>
                                 <CurrencyInput
                                   value={newSalary.basic_salary}
-                                  onChange={(val) => setNewSalary({ ...newSalary, basic_salary: val })}
-                                  className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold text-slate-900"
+                                  onChange={(val) => setNewSalary((prev) => ({ ...prev, basic_salary: val }))}
+                                  className="w-full bg-emerald-50/60 border border-emerald-300 rounded-lg px-2 py-1 text-xs font-black text-emerald-900"
                                   placeholder="Rp 0"
                                 />
                               </div>
@@ -3082,7 +3665,8 @@ export default function AdminFinanceDashboard({ onBack }) {
                                     Rp {Number(slip.net_salary || 0).toLocaleString('id-ID')}
                                   </span>
                                   <span className="text-slate-400 text-[10px]">
-                                    (Gaji Pokok: Rp {Number(slip.basic_salary || 0).toLocaleString('id-ID')})
+                                    (Gaji Pokok: Rp {Number(slip.basic_salary || 0).toLocaleString('id-ID')}
+                                    {slip.attended_days !== undefined && Number(slip.attended_days) < 26 ? ` · ${slip.attended_days}/26 Hari` : ''})
                                   </span>
                                 </div>
                                 {(Number(slip.plus_day_pay) > 0 || Number(slip.plus_day_count) > 0) && (
@@ -3195,6 +3779,18 @@ export default function AdminFinanceDashboard({ onBack }) {
               )
             : []
         }
+      />
+      {/* Modal Pratinjau & Konfirmasi Import CSV */}
+      <ImportSalaryCSVModal
+        isOpen={isImportModalOpen}
+        onClose={() => {
+          setIsImportModalOpen(false);
+          setImportPreviewRows([]);
+        }}
+        fileName={importFileName}
+        previewRows={importPreviewRows}
+        onConfirmSave={handleConfirmImport}
+        isSaving={isImporting}
       />
     </div>
   );

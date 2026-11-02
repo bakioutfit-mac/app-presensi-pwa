@@ -72,6 +72,9 @@ export default function PayslipTab() {
           const detail = detailsMap[p.id] || {};
           combinedList.push({
             ...p,
+            master_basic_salary: detail.master_basic_salary ?? detail.basic_salary ?? p.basic_salary ?? 0,
+            attended_days: detail.attended_days !== undefined ? detail.attended_days : 26,
+            basic_salary: detail.basic_salary ?? p.basic_salary ?? 0,
             child_allowance: detail.child_allowance ?? 0,
             spouse_allowance: detail.spouse_allowance ?? 0,
             position_allowance: detail.position_allowance ?? 0,
@@ -105,6 +108,8 @@ export default function PayslipTab() {
                 id: item.id || id,
                 employee_id: item.employee_id || user.id,
                 period: item.period,
+                master_basic_salary: item.master_basic_salary || item.basic_salary || 0,
+                attended_days: item.attended_days !== undefined ? item.attended_days : 26,
                 basic_salary: item.basic_salary || 0,
                 child_allowance: item.child_allowance ?? 0,
                 spouse_allowance: item.spouse_allowance ?? 0,
@@ -342,7 +347,14 @@ export default function PayslipTab() {
                     </div>
 
                     <div className="flex justify-between text-xs text-slate-700 pt-1">
-                      <span>Gaji Pokok</span>
+                      <div>
+                        <span>Gaji Pokok</span>
+                        {slip.attended_days !== undefined && Number(slip.attended_days) < 26 && (
+                          <span className="text-[10px] text-blue-600 font-semibold block">
+                            ({slip.attended_days}/26 Hari)
+                          </span>
+                        )}
+                      </div>
                       <span className="font-semibold">{formatRupiah(slip.basic_salary)}</span>
                     </div>
                     <div className="flex justify-between text-xs text-slate-700">
