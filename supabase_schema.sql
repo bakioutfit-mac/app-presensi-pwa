@@ -146,6 +146,23 @@ CREATE TABLE IF NOT EXISTS public.overtimes (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
+-- 10. TABEL CASHBONS (PENGAJUAN KASBON STAF KE FINANCE)
+CREATE TABLE IF NOT EXISTS public.cashbons (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    employee_id UUID REFERENCES public.employees(id) ON DELETE CASCADE,
+    employee_name VARCHAR(150),
+    branch VARCHAR(100),
+    nominal NUMERIC NOT NULL DEFAULT 0,
+    reason TEXT,
+    date DATE NOT NULL DEFAULT CURRENT_DATE,
+    target_period VARCHAR(50), -- e.g. 'Maret 2026'
+    status VARCHAR(50) DEFAULT 'Menunggu', -- 'Menunggu', 'Disetujui', 'Ditolak'
+    rejection_reason TEXT,
+    approved_by VARCHAR(50),
+    approved_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
+);
+
 -- =======================================================
 -- STORAGE BUCKETS (Maksimal Foto 2MB Full HD)
 -- =======================================================
@@ -181,6 +198,7 @@ ALTER TABLE public.leaves ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.shifts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.payslips ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.overtimes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.cashbons ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Allow public all on admin_settings" ON public.admin_settings;
 CREATE POLICY "Allow public all on admin_settings" ON public.admin_settings FOR ALL USING (true) WITH CHECK (true);
@@ -205,6 +223,9 @@ CREATE POLICY "Allow public all on payslips" ON public.payslips FOR ALL USING (t
 
 DROP POLICY IF EXISTS "Allow public all on overtimes" ON public.overtimes;
 CREATE POLICY "Allow public all on overtimes" ON public.overtimes FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow public all on cashbons" ON public.cashbons;
+CREATE POLICY "Allow public all on cashbons" ON public.cashbons FOR ALL USING (true) WITH CHECK (true);
 
 -- =======================================================
 -- SEED DATA AWAL: ADMIN PIN & KOORDINAT 3 OUTLET

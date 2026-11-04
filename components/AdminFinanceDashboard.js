@@ -38,6 +38,7 @@ import {
   CalendarCheck,
   Upload,
   Download,
+  CreditCard,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
@@ -187,6 +188,26 @@ export default function AdminFinanceDashboard({ onBack }) {
   const [isImporting, setIsImporting] = useState(false);
   const fileInputRef = useRef(null);
 
+  // State Kasbon Karyawan
+  const [cashbonRequests, setCashbonRequests] = useState([]);
+  const [isLoadingCashbons, setIsLoadingCashbons] = useState(false);
+  const [selectedOutletCashbon, setSelectedOutletCashbon] = useState('all');
+  const [cashbonStatusFilter, setCashbonStatusFilter] = useState('all');
+  const [expandedCashbonPeriods, setExpandedCashbonPeriods] = useState({});
+  const [manualCashbonModalOpen, setManualCashbonModalOpen] = useState(false);
+  const [manualCashbonForm, setManualCashbonForm] = useState({
+    employee_id: '',
+    nominal: 0,
+    reason: '',
+    target_period: `${MONTHS[new Date().getMonth()]} ${new Date().getFullYear()}`,
+    date: new Date().toISOString().split('T')[0],
+  });
+  const [rejectCashbonModalData, setRejectCashbonModalData] = useState({
+    open: false,
+    item: null,
+    reason: '',
+  });
+
   // Helper mendapatkan periode bulan sebelumnya
   const getPreviousPeriod = (m, y) => {
     const idx = MONTHS.indexOf(m);
@@ -211,8 +232,212 @@ export default function AdminFinanceDashboard({ onBack }) {
     setIsRefreshing(false);
   };
 
+  // Muat data seluruh pengajuan kasbon staf
+  const fetchCashbonRequests = async () => {
+    setIsLoadingCashbons(true);
+    try {
+      let remoteList = [];
+      const { data, error } = await supabase
+        .from('cashbons')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      if (!error && data) {
+        remoteList = data;
+      }
+
+      let localList = [];
+      if (typeof window !== 'undefined') {
+        try {
+          localList = JSON.parse(localStorage.getItem('pwa_cashbons_local') || '[]');
+        } catch (e) {}
+      }
+
+      const combined = [...remoteList];
+      for (const loc of localList) {
+        if (!combined.some((r) => r.id === loc.id)) {
+          combined.push(loc);
+        }
+      }
+      combined.sort((a, b) => new Date(b.created_at || b.date) - new Date(a.created_at || a.date));
+      setCashbonRequests(combined);
+    } catch (err) {
+      console.warn('Fetch cashbons error in Finance:', err);
+    } finally {
+      setIsLoadingCashbons(false);
+    }
+  };
+
+  // Handler Persetujuan (ACC) Kasbon oleh Finance
+  const handleApproveCashbon = async (item) => {
+    try {
+      const nowIso = new Date().toISOString();
+      const { error } = await supabase
+        .from('cashbons')
+        .update({
+          status: 'Disetujui',
+          approved_by: 'Finance',
+          approved_at: nowIso,
+        })
+        .eq('id', item.id);
+
+      if (typeof window !== 'undefined') {
+        try {
+          const local = JSON.parse(localStorage.getItem('pwa_cashbons_local') || '[]');
+          const idx = local.findIndex((c) => c.id === item.id);
+          if (idx >= 0) {
+            local[idx] = { ...local[idx], status: 'Disetujui', approved_by: 'Finance', approved_at: nowIso };
+            localStorage.setItem('pwa_cashbons_local', JSON.stringify(local));
+          }
+          window.dispatchEvent(new Event('pwa_cashbons_updated'));
+        } catch (e) {}
+      }
+
+      setCashbonRequests((prev) =>
+        prev.map((c) =>
+          c.id === item.id ? { ...c, status: 'Disetujui', approved_by: 'Finance', approved_at: nowIso } : c
+        )
+      );
+
+      setSalaryMsg({
+        type: 'success',
+        text: `Kasbon ${item.employee_name} sebesar Rp ${Number(item.nominal).toLocaleString('id-ID')} DISETUJUI dan akan memotong slip gaji periode ${item.target_period || 'berjalan'}!`,
+      });
+      setTimeout(() => setSalaryMsg({ type: '', text: '' }), 4000);
+    } catch (err) {
+      console.error('Approve cashbon error:', err);
+      alert(`Gagal menyetujui kasbon: ${err.message}`);
+    }
+  };
+
+  // Handler Penolakan Kasbon oleh Finance
+  const handleRejectCashbon = async (item, reason) => {
+    if (!reason || !reason.trim()) {
+      alert('Harap masukkan alasan penolakan!');
+      return;
+    }
+
+    try {
+      const nowIso = new Date().toISOString();
+      const { error } = await supabase
+        .from('cashbons')
+        .update({
+          status: 'Ditolak',
+          rejection_reason: reason.trim(),
+          approved_by: 'Finance',
+          approved_at: nowIso,
+        })
+        .eq('id', item.id);
+
+      if (typeof window !== 'undefined') {
+        try {
+          const local = JSON.parse(localStorage.getItem('pwa_cashbons_local') || '[]');
+          const idx = local.findIndex((c) => c.id === item.id);
+          if (idx >= 0) {
+            local[idx] = { ...local[idx], status: 'Ditolak', rejection_reason: reason.trim(), approved_by: 'Finance', approved_at: nowIso };
+            localStorage.setItem('pwa_cashbons_local', JSON.stringify(local));
+          }
+          window.dispatchEvent(new Event('pwa_cashbons_updated'));
+        } catch (e) {}
+      }
+
+      setCashbonRequests((prev) =>
+        prev.map((c) =>
+          c.id === item.id ? { ...c, status: 'Ditolak', rejection_reason: reason.trim(), approved_by: 'Finance', approved_at: nowIso } : c
+        )
+      );
+
+      setRejectCashbonModalData({ open: false, item: null, reason: '' });
+      setSalaryMsg({
+        type: 'success',
+        text: `Kasbon ${item.employee_name} DITOLAK (alasan penolakan terkirim ke staf).`,
+      });
+      setTimeout(() => setSalaryMsg({ type: '', text: '' }), 4000);
+    } catch (err) {
+      console.error('Reject cashbon error:', err);
+      alert(`Gagal menolak kasbon: ${err.message}`);
+    }
+  };
+
+  // Handler Simpan Kasbon Manual oleh Finance
+  const handleSaveManualCashbon = async (e) => {
+    e.preventDefault();
+    if (!manualCashbonForm.employee_id) {
+      alert('Pilih nama staf terlebih dahulu!');
+      return;
+    }
+    if (!manualCashbonForm.nominal || Number(manualCashbonForm.nominal) <= 0) {
+      alert('Masukkan nominal kasbon yang valid!');
+      return;
+    }
+
+    const emp = employeesList.find((em) => em.id === manualCashbonForm.employee_id);
+    const empName = emp?.full_name || 'Staf';
+    const branch = emp?.branch || 'LazyBloom';
+
+    const payload = {
+      employee_id: manualCashbonForm.employee_id,
+      employee_name: empName,
+      branch: branch,
+      nominal: Number(manualCashbonForm.nominal),
+      reason: manualCashbonForm.reason?.trim() || 'Dicatat manual oleh Finance',
+      date: manualCashbonForm.date || new Date().toISOString().split('T')[0],
+      target_period: manualCashbonForm.target_period || `${salaryMonth} ${salaryYear}`,
+      status: 'Disetujui',
+      approved_by: 'Finance (Manual)',
+      approved_at: new Date().toISOString(),
+      created_at: new Date().toISOString(),
+    };
+
+    try {
+      let savedId = null;
+      const { data: inserted, error } = await supabase
+        .from('cashbons')
+        .insert(payload)
+        .select()
+        .single();
+
+      if (!error && inserted) {
+        savedId = inserted.id;
+      } else {
+        savedId = `cb-manual-${Date.now()}`;
+      }
+
+      const finalItem = { ...payload, id: savedId };
+
+      if (typeof window !== 'undefined') {
+        try {
+          const local = JSON.parse(localStorage.getItem('pwa_cashbons_local') || '[]');
+          local.unshift(finalItem);
+          localStorage.setItem('pwa_cashbons_local', JSON.stringify(local));
+          window.dispatchEvent(new Event('pwa_cashbons_updated'));
+        } catch (e) {}
+      }
+
+      setCashbonRequests((prev) => [finalItem, ...prev]);
+      setManualCashbonModalOpen(false);
+      setManualCashbonForm({
+        employee_id: '',
+        nominal: 0,
+        reason: '',
+        target_period: `${salaryMonth} ${salaryYear}`,
+        date: new Date().toISOString().split('T')[0],
+      });
+
+      setSalaryMsg({
+        type: 'success',
+        text: `Berhasil mencatat kasbon ${empName} sebesar Rp ${Number(payload.nominal).toLocaleString('id-ID')} untuk periode ${payload.target_period}!`,
+      });
+      setTimeout(() => setSalaryMsg({ type: '', text: '' }), 4000);
+    } catch (err) {
+      console.error('Save manual cashbon error:', err);
+      alert(`Gagal mencatat kasbon: ${err.message}`);
+    }
+  };
+
   // Fetch real payslips & employees from Supabase on mount
   const loadInitialData = async () => {
+    fetchCashbonRequests();
     try {
         // 1. Muat karyawan (staf aktif)
         const { data: emps } = await supabase
@@ -404,9 +629,16 @@ export default function AdminFinanceDashboard({ onBack }) {
     };
     window.addEventListener('pwa_payslips_deleted', handlePayslipDeleted);
 
+    // Listener sinkronisasi pengajuan kasbon staf
+    const handleCashbonUpdate = () => {
+      fetchCashbonRequests();
+    };
+    window.addEventListener('pwa_cashbons_updated', handleCashbonUpdate);
+
     return () => {
       window.removeEventListener('pwa_salary_package_updated', handlePackageUpdate);
       window.removeEventListener('pwa_payslips_deleted', handlePayslipDeleted);
+      window.removeEventListener('pwa_cashbons_updated', handleCashbonUpdate);
     };
   }, []);
 
@@ -558,6 +790,15 @@ export default function AdminFinanceDashboard({ onBack }) {
         calculatedBasic = Math.round((masterBasic / 26) * defaultDays);
       }
 
+      const approvedCashbonSum = (cashbonRequests || [])
+        .filter((cb) => {
+          const matchEmp = (empId && cb.employee_id === empId) ||
+            (cb.employee_name && cb.employee_name.toLowerCase().trim() === empName.toLowerCase().trim());
+          const matchPeriod = (cb.target_period || '').toLowerCase().trim() === targetPeriod.toLowerCase().trim();
+          return matchEmp && matchPeriod && (cb.status === 'Disetujui' || cb.status === 'approved');
+        })
+        .reduce((sum, item) => sum + (Number(item.nominal) || 0), 0);
+
       setNewSalary({
         existing_slip_id: null,
         employee_name: empName,
@@ -579,7 +820,7 @@ export default function AdminFinanceDashboard({ onBack }) {
         meal_deduction: 0,
         attendance_deduction: 0,
         discipline_deduction: autoLateFee,
-        cash_bon: 0,
+        cash_bon: approvedCashbonSum > 0 ? approvedCashbonSum : (prevSlip?.cash_bon ?? 0),
         is_released: true,
       });
       return false;
@@ -1236,6 +1477,15 @@ export default function AdminFinanceDashboard({ onBack }) {
     if (daysCount < 26) {
        calculatedBasic = Math.round((masterBasic / 26) * daysCount);
     }
+
+    const approvedCashbonSum = (cashbonRequests || [])
+      .filter((cb) => {
+        const matchEmp = (empId && cb.employee_id === empId) ||
+          (cb.employee_name && cb.employee_name.toLowerCase().trim() === empName.toLowerCase().trim());
+        const matchPeriod = (cb.target_period || '').toLowerCase().trim() === targetPeriod.toLowerCase().trim();
+        return matchEmp && matchPeriod && (cb.status === 'Disetujui' || cb.status === 'approved');
+      })
+      .reduce((sum, item) => sum + (Number(item.nominal) || 0), 0);
     
     setNewSalary(prev => ({
       ...prev,
@@ -1243,10 +1493,14 @@ export default function AdminFinanceDashboard({ onBack }) {
       attended_days: daysCount,
       basic_salary: calculatedBasic,
       overtime_pay: approvedOtSum,
-      discipline_deduction: autoLateFee
+      discipline_deduction: autoLateFee,
+      ...(approvedCashbonSum > 0 ? { cash_bon: approvedCashbonSum } : {})
     }));
     
-    setSalaryMsg({ type: 'success', text: `Scan ulang berhasil! Hadir: ${workedDays} hari. Terlambat: ${lateTimes}x. Lembur Rp ${approvedOtSum.toLocaleString('id-ID')}` });
+    setSalaryMsg({
+      type: 'success',
+      text: `Scan ulang berhasil! Hadir: ${workedDays} hari. Terlambat: ${lateTimes}x. Lembur Rp ${approvedOtSum.toLocaleString('id-ID')}.${approvedCashbonSum > 0 ? ` Kasbon: Rp ${approvedCashbonSum.toLocaleString('id-ID')}` : ''}`
+    });
     setTimeout(() => setSalaryMsg({ type: '', text: '' }), 4000);
   };
 
@@ -1417,7 +1671,17 @@ export default function AdminFinanceDashboard({ onBack }) {
 
         const finalBasic = calculatedBasic;
 
-        const net = finalBasic + child + spouse + pos + meal + discAllowance + approvedOtSum - lateDeduction;
+        const approvedCashbonSum = (cashbonRequests || [])
+          .filter((cb) => {
+            const matchEmp = (emp.id && cb.employee_id === emp.id) ||
+              (cb.employee_name && cb.employee_name.toLowerCase().trim() === emp.full_name?.toLowerCase().trim());
+            const matchPeriod = (cb.target_period || '').toLowerCase().trim() === targetPeriod.toLowerCase().trim();
+            return matchEmp && matchPeriod && (cb.status === 'Disetujui' || cb.status === 'approved');
+          })
+          .reduce((sum, item) => sum + (Number(item.nominal) || 0), 0);
+
+        const totalDeductions = lateDeduction + approvedCashbonSum;
+        const net = finalBasic + child + spouse + pos + meal + discAllowance + approvedOtSum - totalDeductions;
 
         const totalAllowances = child + spouse + pos + discAllowance;
         
@@ -1428,7 +1692,7 @@ export default function AdminFinanceDashboard({ onBack }) {
           attendance_allowance: meal,
           transport_allowance: totalAllowances,
           overtime_pay: approvedOtSum,
-          deductions: lateDeduction,
+          deductions: totalDeductions,
           net_salary: net,
           is_released: false, // Draf agar Finance bisa cek & sesuaikan
         };
@@ -1461,7 +1725,7 @@ export default function AdminFinanceDashboard({ onBack }) {
           meal_deduction: 0,
           attendance_deduction: 0,
           discipline_deduction: lateDeduction,
-          cash_bon: 0,
+          cash_bon: approvedCashbonSum,
           net_salary: net,
           is_released: false,
           created_at: inserted?.created_at || new Date().toISOString(),
@@ -2071,6 +2335,25 @@ export default function AdminFinanceDashboard({ onBack }) {
                 </span>
               )}
             </button>
+
+            <button
+              type="button"
+              onClick={() => setPayrollSubTab('cashbon')}
+              className={`px-3 py-2.5 rounded-xl text-xs font-black transition flex items-center justify-center gap-1.5 relative shrink-0 cursor-pointer ${
+                payrollSubTab === 'cashbon'
+                  ? 'bg-white text-[#2563EB] shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <CreditCard className="w-4 h-4 shrink-0" />
+              <span className="truncate">Kasbon</span>
+              {cashbonRequests.filter((c) => (c.status || '').toLowerCase().includes('tunggu')).length > 0 && (
+                <span className="bg-rose-500 text-white text-[10px] font-black px-1.5 py-0.2 rounded-full shadow-xs animate-pulse">
+                  {cashbonRequests.filter((c) => (c.status || '').toLowerCase().includes('tunggu')).length}
+                </span>
+              )}
+            </button>
+
             <button
               type="button"
               onClick={() => setPayrollSubTab('revenue')}
@@ -2454,6 +2737,393 @@ export default function AdminFinanceDashboard({ onBack }) {
                   </div>
                 )}
               </div>
+            </div>
+          )}
+
+          {/* ================= SUB-TAB: KELOLA KASBON STAF ================= */}
+          {payrollSubTab === 'cashbon' && (
+            <div className="space-y-4 animate-in fade-in duration-200">
+              {/* Header Banner Kasbon */}
+              <div className="bg-gradient-to-r from-indigo-900 via-purple-900 to-slate-900 text-white rounded-2xl p-4 shadow-sm border border-indigo-800/50 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-xl bg-white/10 border border-white/20 flex items-center justify-center text-indigo-300">
+                      <CreditCard className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="font-black text-sm text-white">
+                        Kelola &amp; Persetujuan Kasbon Staf
+                      </h3>
+                      <p className="text-[10px] text-indigo-200">
+                        Persetujuan pinjaman kas advance dan pemotongan otomatis pada slip gaji
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setManualCashbonModalOpen(true)}
+                      className="px-3 py-1.5 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white text-[10px] font-black rounded-xl flex items-center gap-1.5 shadow-xs transition cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>+ Catat Kasbon Manual</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={fetchCashbonRequests}
+                      disabled={isLoadingCashbons}
+                      className="px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-white text-[10px] font-bold rounded-xl flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
+                      title="Segarkan data kasbon"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isLoadingCashbons ? 'animate-spin' : ''}`} />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Metrik Ringkasan Kasbon */}
+                {(() => {
+                  const pending = cashbonRequests.filter((c) =>
+                    (c.status || '').toLowerCase().includes('tunggu')
+                  );
+                  const approved = cashbonRequests.filter(
+                    (c) =>
+                      (c.status || '').toLowerCase().includes('setuju') ||
+                      c.status === 'approved'
+                  );
+                  const currentPeriodStr = `${salaryMonth} ${salaryYear}`.toLowerCase().trim();
+                  const approvedThisMonth = approved.filter(
+                    (c) => (c.target_period || '').toLowerCase().trim() === currentPeriodStr
+                  );
+
+                  const sumPending = pending.reduce((sum, c) => sum + (Number(c.nominal) || 0), 0);
+                  const sumApprovedMonth = approvedThisMonth.reduce(
+                    (sum, c) => sum + (Number(c.nominal) || 0),
+                    0
+                  );
+                  const sumTotalApproved = approved.reduce(
+                    (sum, c) => sum + (Number(c.nominal) || 0),
+                    0
+                  );
+
+                  return (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                      <div className="bg-white/10 border border-white/10 rounded-xl p-2.5">
+                        <span className="text-[10px] font-bold text-amber-300 block">
+                          Menunggu ACC Finance
+                        </span>
+                        <div className="flex items-baseline justify-between mt-0.5">
+                          <span className="text-sm font-black text-white">
+                            {pending.length} Pengajuan
+                          </span>
+                          <span className="text-[11px] font-bold text-amber-200">
+                            {formatRupiah(sumPending)}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="bg-white/10 border border-white/10 rounded-xl p-2.5">
+                        <span className="text-[10px] font-bold text-emerald-300 block">
+                          Disetujui ({salaryMonth} {salaryYear})
+                        </span>
+                        <div className="flex items-baseline justify-between mt-0.5">
+                          <span className="text-sm font-black text-white">
+                            {approvedThisMonth.length} Staf
+                          </span>
+                          <span className="text-[11px] font-bold text-emerald-200">
+                            {formatRupiah(sumApprovedMonth)}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="bg-white/10 border border-white/10 rounded-xl p-2.5">
+                        <span className="text-[10px] font-bold text-blue-300 block">
+                          Total Kasbon Aktif Disetujui
+                        </span>
+                        <div className="flex items-baseline justify-between mt-0.5">
+                          <span className="text-sm font-black text-white">
+                            {approved.length} Transaksi
+                          </span>
+                          <span className="text-[11px] font-bold text-blue-200">
+                            {formatRupiah(sumTotalApproved)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              {/* Filter Outlet & Status */}
+              <div className="bg-white rounded-2xl p-3 border border-slate-200/80 shadow-xs space-y-2.5">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  {/* Filter Outlet Pills */}
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+                    {[
+                      { id: 'all', label: 'Semua Outlet' },
+                      { id: 'LazyBloom', label: 'LazyBloom' },
+                      { id: 'Deru Ombak', label: 'Deru Ombak' },
+                      { id: 'Sea Cafe', label: 'Sea Cafe' },
+                      { id: '3 Pillar', label: '3 Pillar' },
+                    ].map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setSelectedOutletCashbon(tab.id)}
+                        className={`px-3 py-1.5 rounded-xl text-[11px] font-black whitespace-nowrap transition cursor-pointer ${
+                          selectedOutletCashbon === tab.id
+                            ? 'bg-indigo-600 text-white shadow-xs'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Filter Status Pills */}
+                  <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-[10px] font-bold">
+                    {[
+                      { id: 'all', label: 'Semua Status' },
+                      { id: 'pending', label: 'Menunggu ACC' },
+                      { id: 'approved', label: 'Disetujui' },
+                      { id: 'rejected', label: 'Ditolak' },
+                    ].map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => setCashbonStatusFilter(st.id)}
+                        className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                          cashbonStatusFilter === st.id
+                            ? 'bg-white text-indigo-700 shadow-xs font-black'
+                            : 'text-slate-500 hover:text-slate-800'
+                        }`}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Data Kasbon Terfilter */}
+              {(() => {
+                let filtered = [...cashbonRequests];
+
+                // Filter Outlet
+                if (selectedOutletCashbon !== 'all') {
+                  filtered = filtered.filter(
+                    (c) => (c.branch || '').toLowerCase() === selectedOutletCashbon.toLowerCase()
+                  );
+                }
+
+                // Filter Status
+                if (cashbonStatusFilter === 'pending') {
+                  filtered = filtered.filter((c) =>
+                    (c.status || '').toLowerCase().includes('tunggu')
+                  );
+                } else if (cashbonStatusFilter === 'approved') {
+                  filtered = filtered.filter(
+                    (c) =>
+                      (c.status || '').toLowerCase().includes('setuju') ||
+                      c.status === 'approved'
+                  );
+                } else if (cashbonStatusFilter === 'rejected') {
+                  filtered = filtered.filter(
+                    (c) =>
+                      (c.status || '').toLowerCase().includes('tolak') ||
+                      c.status === 'rejected'
+                  );
+                }
+
+                const pendingItems = filtered.filter((c) =>
+                  (c.status || '').toLowerCase().includes('tunggu')
+                );
+                const decidedItems = filtered.filter(
+                  (c) => !(c.status || '').toLowerCase().includes('tunggu')
+                );
+
+                return (
+                  <div className="space-y-4">
+                    {/* SECTION 1: ANTREAN MENUNGGU ACC */}
+                    {(cashbonStatusFilter === 'all' || cashbonStatusFilter === 'pending') && (
+                      <div className="bg-white rounded-2xl p-4 border border-amber-200/80 shadow-xs space-y-3">
+                        <div className="flex items-center justify-between pb-2 border-b border-slate-150">
+                          <div className="flex items-center gap-2">
+                            <Clock className="w-4 h-4 text-amber-600 animate-pulse" />
+                            <h4 className="text-xs font-black text-slate-800">
+                              Antrean Kasbon Menunggu Persetujuan ({pendingItems.length})
+                            </h4>
+                          </div>
+                          {pendingItems.length > 0 && (
+                            <span className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                              Perlu Tindakan Finance
+                            </span>
+                          )}
+                        </div>
+
+                        {pendingItems.length === 0 ? (
+                          <div className="py-8 text-center space-y-1.5 bg-slate-50/70 border border-slate-150 rounded-xl p-4">
+                            <div className="w-9 h-9 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
+                              <CheckCircle2 className="w-5 h-5" />
+                            </div>
+                            <p className="text-xs font-bold text-slate-700">Semua Pengajuan Kasbon Terverifikasi</p>
+                            <p className="text-[10px] text-slate-400">
+                              Tidak ada antrean kasbon staf yang menunggu keputusan saat ini.
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            {pendingItems.map((item) => (
+                              <div
+                                key={item.id}
+                                className="bg-amber-50/40 border border-amber-200 rounded-2xl p-3.5 space-y-2.5 shadow-2xs"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div>
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <h5 className="text-xs font-black text-slate-900">
+                                        {item.employee_name}
+                                      </h5>
+                                      <span className="text-[9px] font-black px-2 py-0.5 rounded-md bg-blue-100 text-blue-800">
+                                        {item.branch || 'LazyBloom'}
+                                      </span>
+                                    </div>
+                                    <span className="text-[10px] text-slate-500 block mt-0.5">
+                                      Diajukan: {formatIndonesianDate(item.date || item.created_at)}
+                                    </span>
+                                  </div>
+
+                                  <span className="text-[9px] font-black text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-full shrink-0">
+                                    Potong Slip: {item.target_period || `${salaryMonth} ${salaryYear}`}
+                                  </span>
+                                </div>
+
+                                <div className="bg-white p-2.5 rounded-xl border border-amber-150">
+                                  <div className="flex items-baseline justify-between mb-1">
+                                    <span className="text-[10px] font-bold text-slate-500">
+                                      Nominal Kasbon Diminta:
+                                    </span>
+                                    <span className="text-sm font-black text-indigo-700">
+                                      {formatRupiah(item.nominal)}
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] text-slate-700 italic border-t border-slate-100 pt-1 mt-1">
+                                    &ldquo;{item.reason || 'Tidak ada uraian alasan'}&rdquo;
+                                  </p>
+                                </div>
+
+                                <div className="flex items-center justify-end gap-2 pt-1 border-t border-amber-150">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRejectCashbonModalData({
+                                        open: true,
+                                        item,
+                                        reason: '',
+                                      })
+                                    }
+                                    className="px-3 py-1.5 rounded-xl text-[11px] font-bold text-rose-700 bg-white border border-rose-200 hover:bg-rose-50 transition cursor-pointer"
+                                  >
+                                    Tolak
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleApproveCashbon(item)}
+                                    className="px-3.5 py-1.5 rounded-xl text-[11px] font-black text-white bg-emerald-600 hover:bg-emerald-700 shadow-xs transition flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>ACC / Setujui Kasbon</span>
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* SECTION 2: RIWAYAT KEPUTUSAN KASBON (ACC & DITOLAK) */}
+                    {(cashbonStatusFilter === 'all' || cashbonStatusFilter !== 'pending') && (
+                      <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs space-y-3">
+                        <div className="flex items-center justify-between pb-2 border-b border-slate-150">
+                          <h4 className="text-xs font-black text-slate-800">
+                            Riwayat Keputusan Kasbon ({decidedItems.length})
+                          </h4>
+                          <span className="text-[10px] text-slate-400">
+                            Tercatat di sistem cloud
+                          </span>
+                        </div>
+
+                        {decidedItems.length === 0 ? (
+                          <div className="py-8 text-center text-xs text-slate-400 bg-slate-50/70 border border-slate-150 rounded-xl p-4">
+                            Belum ada riwayat keputusan kasbon untuk filter yang dipilih.
+                          </div>
+                        ) : (
+                          <div className="divide-y divide-slate-150">
+                            {decidedItems.map((item) => {
+                              const isApproved =
+                                (item.status || '').toLowerCase().includes('setuju') ||
+                                item.status === 'approved';
+                              const isRejected =
+                                (item.status || '').toLowerCase().includes('tolak') ||
+                                item.status === 'rejected';
+
+                              return (
+                                <div
+                                  key={item.id}
+                                  className="py-3 flex flex-wrap items-center justify-between gap-3"
+                                >
+                                  <div>
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="text-xs font-black text-slate-900">
+                                        {item.employee_name}
+                                      </span>
+                                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                                        {item.branch}
+                                      </span>
+                                      <span className="text-[10px] text-slate-400">
+                                        • {formatIndonesianDate(item.date || item.created_at)}
+                                      </span>
+                                    </div>
+                                    <p className="text-[11px] text-slate-600 mt-0.5">
+                                      {item.reason}
+                                    </p>
+                                    {isRejected && item.rejection_reason && (
+                                      <p className="text-[10px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded-md mt-1 inline-block">
+                                        <strong>Alasan Ditolak:</strong> &ldquo;{item.rejection_reason}&rdquo;
+                                      </p>
+                                    )}
+                                  </div>
+
+                                  <div className="text-right shrink-0">
+                                    <div className="text-xs font-black text-slate-900">
+                                      {formatRupiah(item.nominal)}
+                                    </div>
+                                    <div className="mt-0.5">
+                                      {isApproved ? (
+                                        <span className="inline-flex items-center gap-1 text-[9px] font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
+                                          <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                                          <span>Disetujui ({item.target_period})</span>
+                                        </span>
+                                      ) : (
+                                        <span className="inline-flex items-center gap-1 text-[9px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-300">
+                                          <XCircle className="w-3 h-3 text-rose-600" />
+                                          <span>Ditolak</span>
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -3792,6 +4462,258 @@ export default function AdminFinanceDashboard({ onBack }) {
         onConfirmSave={handleConfirmImport}
         isSaving={isImporting}
       />
+
+      {/* Modal Tolak Kasbon Staf */}
+      {rejectCashbonModalData.open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-150 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600">
+                  <XCircle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-slate-900">Tolak Pengajuan Kasbon</h3>
+                  <p className="text-[11px] text-slate-500">Berikan alasan jelas agar staf memahami keputusan</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRejectCashbonModalData({ open: false, item: null, reason: '' })}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {rejectCashbonModalData.item && (
+              <div className="bg-slate-50 rounded-2xl p-3.5 border border-slate-200 space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-slate-600">Staf:</span>
+                  <span className="font-black text-slate-900">
+                    {rejectCashbonModalData.item.employee_name} ({rejectCashbonModalData.item.branch || 'Outlet'})
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-slate-600">Nominal Diminta:</span>
+                  <span className="font-black text-rose-600">
+                    {formatRupiah(rejectCashbonModalData.item.nominal)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-slate-600">Target Periode:</span>
+                  <span className="font-bold text-slate-800">
+                    {rejectCashbonModalData.item.target_period}
+                  </span>
+                </div>
+                {rejectCashbonModalData.item.reason && (
+                  <p className="text-[11px] text-slate-500 italic pt-1 border-t border-slate-200/60 mt-1">
+                    &ldquo;{rejectCashbonModalData.item.reason}&rdquo;
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-700 block">
+                Alasan Penolakan <span className="text-rose-500">*</span>
+              </label>
+              <textarea
+                rows={3}
+                value={rejectCashbonModalData.reason}
+                onChange={(e) =>
+                  setRejectCashbonModalData((prev) => ({ ...prev, reason: e.target.value }))
+                }
+                placeholder="Contoh: Melebihi batas maksimal kasbon bulan berjalan, atau kuota kasbon cabang sudah penuh."
+                className="w-full text-xs p-3 rounded-xl border border-slate-200 focus:border-rose-500 focus:ring-2 focus:ring-rose-200 outline-hidden transition"
+              />
+              <p className="text-[10px] text-slate-400">
+                Alasan penolakan ini akan langsung tampil di akun staf pada tab Slip Gaji.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setRejectCashbonModalData({ open: false, item: null, reason: '' })}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 transition cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  handleRejectCashbon(rejectCashbonModalData.item, rejectCashbonModalData.reason)
+                }
+                className="px-4 py-2 rounded-xl text-xs font-black text-white bg-rose-600 hover:bg-rose-700 shadow-sm transition flex items-center gap-1.5 cursor-pointer"
+              >
+                <XCircle className="w-4 h-4" />
+                <span>Konfirmasi Tolak Kasbon</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Catat Kasbon Manual oleh Finance */}
+      {manualCashbonModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-150 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-indigo-50 border border-indigo-200 flex items-center justify-center text-indigo-600">
+                  <CreditCard className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-slate-900">Catat Kasbon Manual (Finance)</h3>
+                  <p className="text-[11px] text-slate-500">Input pinjaman kasbon staf yang langsung berstatus Disetujui</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setManualCashbonModalOpen(false)}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveManualCashbon} className="space-y-3.5">
+              {/* Pilih Karyawan */}
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-700 block">
+                  Pilih Staf / Karyawan <span className="text-rose-500">*</span>
+                </label>
+                <select
+                  required
+                  value={manualCashbonForm.employee_id}
+                  onChange={(e) =>
+                    setManualCashbonForm((prev) => ({ ...prev, employee_id: e.target.value }))
+                  }
+                  className="w-full text-xs p-2.5 rounded-xl border border-slate-200 bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-hidden transition cursor-pointer"
+                >
+                  <option value="">-- Pilih Staf Penerima Kasbon --</option>
+                  {employeesList.map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.full_name} — {emp.branch || 'Outlet'} {emp.role ? `(${emp.role})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Nominal Kasbon */}
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-700 block">
+                  Nominal Kasbon <span className="text-rose-500">*</span>
+                </label>
+                <CurrencyInput
+                  value={manualCashbonForm.nominal}
+                  onChange={(val) =>
+                    setManualCashbonForm((prev) => ({ ...prev, nominal: val }))
+                  }
+                  className="w-full text-sm font-black p-2.5 rounded-xl border border-slate-200 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-hidden transition"
+                  placeholder="0"
+                />
+                <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                  {[100000, 200000, 300000, 500000, 1000000].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() =>
+                        setManualCashbonForm((prev) => ({ ...prev, nominal: preset }))
+                      }
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                        Number(manualCashbonForm.nominal) === preset
+                          ? 'bg-indigo-50 border-indigo-300 text-indigo-700 font-black'
+                          : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      {formatRupiah(preset)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Tanggal & Periode Potong */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-slate-700 block">
+                    Tanggal Pengambilan <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={manualCashbonForm.date}
+                    onChange={(e) =>
+                      setManualCashbonForm((prev) => ({ ...prev, date: e.target.value }))
+                    }
+                    className="w-full text-xs p-2.5 rounded-xl border border-slate-200 bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-hidden transition cursor-pointer"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-slate-700 block">
+                    Target Periode Slip Gaji <span className="text-rose-500">*</span>
+                  </label>
+                  <select
+                    value={manualCashbonForm.target_period}
+                    onChange={(e) =>
+                      setManualCashbonForm((prev) => ({ ...prev, target_period: e.target.value }))
+                    }
+                    className="w-full text-xs p-2.5 rounded-xl border border-slate-200 bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-hidden transition cursor-pointer"
+                  >
+                    {MONTHS.map((m) => (
+                      <option key={m} value={`${m} ${salaryYear}`}>
+                        {m} {salaryYear}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Keperluan / Alasan */}
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-700 block">
+                  Keperluan / Catatan Kasbon
+                </label>
+                <textarea
+                  rows={2}
+                  value={manualCashbonForm.reason}
+                  onChange={(e) =>
+                    setManualCashbonForm((prev) => ({ ...prev, reason: e.target.value }))
+                  }
+                  placeholder="Contoh: Kasbon darurat perbaikan motor / dicatat manual oleh Finance"
+                  className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-hidden transition"
+                />
+              </div>
+
+              <div className="p-3 bg-amber-50 border border-amber-200/80 rounded-2xl flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <p className="text-[11px] text-amber-800 leading-relaxed">
+                  Kasbon yang dicatat oleh Finance akan otomatis berstatus <strong>Disetujui</strong> dan memotong nominal gaji staf pada slip periode yang dipilih saat slip digenerate/dihitung.
+                </p>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setManualCashbonModalOpen(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 transition cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl text-xs font-black text-white bg-indigo-600 hover:bg-indigo-700 shadow-sm transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>Simpan Kasbon</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

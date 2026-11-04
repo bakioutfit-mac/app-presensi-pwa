@@ -11,16 +11,20 @@ import {
   Calendar,
   ShieldCheck,
   AlertCircle,
+  CreditCard,
+  Plus,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 import { getPeriodFromDate } from '@/lib/date';
 import PayslipPrintModal from '../PayslipPrintModal';
+import CashbonModal from '../CashbonModal';
 
 export default function PayslipTab() {
   const { user, overtimeRequests } = useAuth();
   const [payslips, setPayslips] = useState([]);
   const [openId, setOpenId] = useState(null);
+  const [cashbonModalOpen, setCashbonModalOpen] = useState(false);
   const [printModalData, setPrintModalData] = useState({
     open: false,
     slip: null,
@@ -208,6 +212,32 @@ export default function PayslipTab() {
           <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
           <span>Resmi Terbit</span>
         </div>
+      </div>
+
+      {/* Banner & Tombol Ajukan Kasbon Karyawan */}
+      <div className="bg-gradient-to-r from-indigo-50 via-purple-50 to-indigo-50 rounded-2xl p-3.5 border border-indigo-200/80 shadow-xs flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-xs shrink-0">
+            <CreditCard className="w-5 h-5" />
+          </div>
+          <div>
+            <span className="text-[10px] font-bold text-indigo-900 uppercase tracking-wider block">
+              Kasbon Karyawan
+            </span>
+            <span className="text-xs font-black text-slate-900">
+              Pinjaman Potong Gaji
+            </span>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setCashbonModalOpen(true)}
+          className="px-3.5 py-2 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white rounded-xl text-xs font-black shadow-xs transition flex items-center gap-1.5 active:scale-98 cursor-pointer shrink-0"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          <span>Ajukan Kasbon</span>
+        </button>
       </div>
 
       {/* Accordion List */}
@@ -535,6 +565,13 @@ export default function PayslipTab() {
         user={user}
         approvedOvertimes={printModalData.approvedOts}
         rejectedOvertimes={printModalData.rejectedOts}
+      />
+
+      {/* Modal Pengajuan & Riwayat Kasbon Staf */}
+      <CashbonModal
+        isOpen={cashbonModalOpen}
+        onClose={() => setCashbonModalOpen(false)}
+        user={user}
       />
     </div>
   );
