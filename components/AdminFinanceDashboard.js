@@ -123,6 +123,23 @@ export default function AdminFinanceDashboard({ onBack }) {
   const pendingOvertimes = (overtimeRequests || []).filter((ot) => isPendingOt(ot.status));
   const processedOvertimes = (overtimeRequests || []).filter((ot) => !isPendingOt(ot.status));
 
+  // Filter Pengajuan Kasbon (Helper)
+  const isPendingCashbon = (s) => {
+    if (!s) return false;
+    const lower = s.toLowerCase();
+    return lower.includes('menunggu') || lower.includes('pending') || lower.includes('diajukan') || lower.includes('tunggu');
+  };
+  const isApprovedCashbon = (s) => {
+    if (!s) return false;
+    const lower = s.toLowerCase();
+    return lower.includes('setuju') || lower === 'approved';
+  };
+  const isRejectedCashbon = (s) => {
+    if (!s) return false;
+    const lower = s.toLowerCase();
+    return lower.includes('tolak') || lower === 'rejected';
+  };
+
   // ================= 1. KELOLA SLIP GAJI 3 OUTLET =================
   const [selectedOutletSalary, setSelectedOutletSalary] = useState('all');
   const [isAddingSalary, setIsAddingSalary] = useState(false);
@@ -2347,9 +2364,9 @@ export default function AdminFinanceDashboard({ onBack }) {
             >
               <CreditCard className="w-4 h-4 shrink-0" />
               <span className="truncate">Kasbon</span>
-              {cashbonRequests.filter((c) => (c.status || '').toLowerCase().includes('tunggu')).length > 0 && (
+              {cashbonRequests.filter((c) => isPendingCashbon(c.status)).length > 0 && (
                 <span className="bg-rose-500 text-white text-[10px] font-black px-1.5 py-0.2 rounded-full shadow-xs animate-pulse">
-                  {cashbonRequests.filter((c) => (c.status || '').toLowerCase().includes('tunggu')).length}
+                  {cashbonRequests.filter((c) => isPendingCashbon(c.status)).length}
                 </span>
               )}
             </button>
@@ -2783,14 +2800,8 @@ export default function AdminFinanceDashboard({ onBack }) {
 
                 {/* Metrik Ringkasan Kasbon */}
                 {(() => {
-                  const pending = cashbonRequests.filter((c) =>
-                    (c.status || '').toLowerCase().includes('tunggu')
-                  );
-                  const approved = cashbonRequests.filter(
-                    (c) =>
-                      (c.status || '').toLowerCase().includes('setuju') ||
-                      c.status === 'approved'
-                  );
+                  const pending = cashbonRequests.filter((c) => isPendingCashbon(c.status));
+                  const approved = cashbonRequests.filter((c) => isApprovedCashbon(c.status));
                   const currentPeriodStr = `${salaryMonth} ${salaryYear}`.toLowerCase().trim();
                   const approvedThisMonth = approved.filter(
                     (c) => (c.target_period || '').toLowerCase().trim() === currentPeriodStr
@@ -2919,29 +2930,15 @@ export default function AdminFinanceDashboard({ onBack }) {
 
                 // Filter Status
                 if (cashbonStatusFilter === 'pending') {
-                  filtered = filtered.filter((c) =>
-                    (c.status || '').toLowerCase().includes('tunggu')
-                  );
+                  filtered = filtered.filter((c) => isPendingCashbon(c.status));
                 } else if (cashbonStatusFilter === 'approved') {
-                  filtered = filtered.filter(
-                    (c) =>
-                      (c.status || '').toLowerCase().includes('setuju') ||
-                      c.status === 'approved'
-                  );
+                  filtered = filtered.filter((c) => isApprovedCashbon(c.status));
                 } else if (cashbonStatusFilter === 'rejected') {
-                  filtered = filtered.filter(
-                    (c) =>
-                      (c.status || '').toLowerCase().includes('tolak') ||
-                      c.status === 'rejected'
-                  );
+                  filtered = filtered.filter((c) => isRejectedCashbon(c.status));
                 }
 
-                const pendingItems = filtered.filter((c) =>
-                  (c.status || '').toLowerCase().includes('tunggu')
-                );
-                const decidedItems = filtered.filter(
-                  (c) => !(c.status || '').toLowerCase().includes('tunggu')
-                );
+                const pendingItems = filtered.filter((c) => isPendingCashbon(c.status));
+                const decidedItems = filtered.filter((c) => !isPendingCashbon(c.status));
 
                 return (
                   <div className="space-y-4">
@@ -3062,12 +3059,8 @@ export default function AdminFinanceDashboard({ onBack }) {
                         ) : (
                           <div className="divide-y divide-slate-150">
                             {decidedItems.map((item) => {
-                              const isApproved =
-                                (item.status || '').toLowerCase().includes('setuju') ||
-                                item.status === 'approved';
-                              const isRejected =
-                                (item.status || '').toLowerCase().includes('tolak') ||
-                                item.status === 'rejected';
+                              const isApproved = isApprovedCashbon(item.status);
+                              const isRejected = isRejectedCashbon(item.status);
 
                               return (
                                 <div
@@ -3106,10 +3099,15 @@ export default function AdminFinanceDashboard({ onBack }) {
                                           <CheckCircle2 className="w-3 h-3 text-emerald-600" />
                                           <span>Disetujui ({item.target_period})</span>
                                         </span>
-                                      ) : (
+                                      ) : isRejected ? (
                                         <span className="inline-flex items-center gap-1 text-[9px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-300">
                                           <XCircle className="w-3 h-3 text-rose-600" />
                                           <span>Ditolak</span>
+                                        </span>
+                                      ) : (
+                                        <span className="inline-flex items-center gap-1 text-[9px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+                                          <Clock className="w-3 h-3 text-amber-600" />
+                                          <span>Menunggu</span>
                                         </span>
                                       )}
                                     </div>
@@ -4462,6 +4460,81 @@ export default function AdminFinanceDashboard({ onBack }) {
         onConfirmSave={handleConfirmImport}
         isSaving={isImporting}
       />
+
+      {/* Modal Tolak Pengajuan Lembur */}
+      {rejectModal.open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-150 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600">
+                  <XCircle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-slate-900">Tolak Pengajuan Lembur</h3>
+                  <p className="text-[11px] text-slate-500">Berikan alasan jelas agar staf memahami keputusan</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRejectModal({ open: false, otId: null, employeeName: '', hours: 0, reason: '' })}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="bg-slate-50 rounded-2xl p-3.5 border border-slate-200 space-y-1">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-slate-600">Staf:</span>
+                <span className="font-black text-slate-900">{rejectModal.employeeName}</span>
+              </div>
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-slate-600">Durasi Lembur:</span>
+                <span className="font-bold text-slate-900">{rejectModal.hours} Jam</span>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-700 block">
+                Alasan Penolakan <span className="text-rose-500">*</span>
+              </label>
+              <textarea
+                rows={3}
+                value={rejectModal.reason}
+                onChange={(e) =>
+                  setRejectModal((prev) => ({ ...prev, reason: e.target.value }))
+                }
+                placeholder="Contoh: Pekerjaan dapat diselesaikan di jam reguler, atau belum ada konfirmasi Leader."
+                className="w-full text-xs p-3 rounded-xl border border-slate-200 focus:border-rose-500 focus:ring-2 focus:ring-rose-200 outline-hidden transition"
+              />
+              <p className="text-[10px] text-slate-400">
+                Alasan ini akan tampil secara transparan pada slip gaji staf.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={() => setRejectModal({ open: false, otId: null, employeeName: '', hours: 0, reason: '' })}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 transition cursor-pointer disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={actionLoading || !rejectModal.reason.trim()}
+                onClick={handleConfirmReject}
+                className="px-4 py-2 rounded-xl text-xs font-black text-white bg-rose-600 hover:bg-rose-700 shadow-sm transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <XCircle className="w-4 h-4" />
+                <span>{actionLoading ? 'Memproses...' : 'Konfirmasi Tolak Lembur'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal Tolak Kasbon Staf */}
       {rejectCashbonModalData.open && (

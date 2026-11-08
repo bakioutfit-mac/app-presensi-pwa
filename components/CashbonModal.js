@@ -420,7 +420,10 @@ export default function CashbonModal({ isOpen, onClose, user, onSuccess }) {
                   const isRejected =
                     (cb.status || '').toLowerCase().includes('tolak') ||
                     cb.status === 'rejected';
-                  const isPending = !isApproved && !isRejected;
+                  const isPending =
+                    (cb.status || '').toLowerCase().includes('menunggu') ||
+                    (cb.status || '').toLowerCase().includes('pending') ||
+                    (!isApproved && !isRejected);
 
                   return (
                     <div
