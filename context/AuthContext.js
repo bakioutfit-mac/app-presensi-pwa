@@ -1140,7 +1140,7 @@ export function AuthProvider({ children }) {
           const hours = Number(item.hours || 1);
           const nominal = customNominal != null && customNominal !== ''
             ? Number(customNominal)
-            : (item.nominal != null && Number(item.nominal) > 0 ? Number(item.nominal) : hours * 15000);
+            : (item.nominal != null && Number(item.nominal) > 0 ? Number(item.nominal) : hours * 10000);
           approvedRecord = {
             ...item,
             nominal,

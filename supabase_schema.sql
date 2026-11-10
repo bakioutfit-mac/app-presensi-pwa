@@ -153,6 +153,7 @@ CREATE TABLE IF NOT EXISTS public.cashbons (
     employee_name VARCHAR(150),
     branch VARCHAR(100),
     nominal NUMERIC NOT NULL DEFAULT 0,
+    original_nominal NUMERIC,
     reason TEXT,
     date DATE NOT NULL DEFAULT CURRENT_DATE,
     target_period VARCHAR(50), -- e.g. 'Maret 2026'

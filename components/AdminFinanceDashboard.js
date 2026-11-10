@@ -39,11 +39,18 @@ import {
   Upload,
   Download,
   CreditCard,
+  TrendingUp,
+  Wallet,
+  Receipt,
+  Archive,
+  AlertTriangle,
+  RotateCcw,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 import { formatRupiah, CurrencyInput, fetchEmployeeSalaries, saveEmployeeSalaries } from '@/lib/currency';
-import { getPeriodFromDate, formatIndonesianDate } from '@/lib/date';
+import { getPeriodFromDate, formatIndonesianDate, getLocalDateString } from '@/lib/date';
+import { DEFAULT_OUTLETS } from '@/lib/outlets';
 import PayslipPrintModal from './PayslipPrintModal';
 import ImportSalaryCSVModal from './ImportSalaryCSVModal';
 import { getOvertimeRateByPosition } from '@/lib/overtimeRates';
@@ -92,6 +99,32 @@ const getCutoffDateRange = (targetMonth, targetYear, payday) => {
   };
 };
 
+const getPeriodLabel = (dateStr) => {
+  if (!dateStr) return 'Periode Tidak Diketahui';
+  const parts = String(dateStr).split('-');
+  let year = parseInt(parts[0], 10);
+  let month = parseInt(parts[1], 10) - 1;
+  if (isNaN(year) || isNaN(month)) {
+    const d = new Date(dateStr);
+    if (!isNaN(d.getTime())) {
+      year = d.getFullYear();
+      month = d.getMonth();
+    }
+  }
+  if (isNaN(year) || isNaN(month)) return 'Periode Tidak Diketahui';
+  return `${MONTHS[month]} ${year}`;
+};
+
+const groupDataByPeriod = (data, dateField) => {
+  const grouped = {};
+  (data || []).forEach((item) => {
+    const label = getPeriodLabel(item[dateField]);
+    if (!grouped[label]) grouped[label] = [];
+    grouped[label].push(item);
+  });
+  return grouped;
+};
+
 export default function AdminFinanceDashboard({ onBack }) {
 
   const {
@@ -99,7 +132,15 @@ export default function AdminFinanceDashboard({ onBack }) {
     loadOvertimeRequests,
     approveOvertimeRequest,
     rejectOvertimeRequest,
+    outlets,
+    approveLeaveRequest,
+    rejectLeaveRequest,
+    lateCorrections,
+    loadLateCorrections,
+    approveLateCorrection,
+    rejectLateCorrection,
   } = useAuth();
+  const safeOutlets = Array.isArray(outlets) && outlets.length > 0 ? outlets : DEFAULT_OUTLETS;
   const [payrollSubTab, setPayrollSubTab] = useState('manage'); // 'manage' | 'overtime'
   const [printModalSlip, setPrintModalSlip] = useState(null);
 
@@ -212,6 +253,7 @@ export default function AdminFinanceDashboard({ onBack }) {
   const [cashbonStatusFilter, setCashbonStatusFilter] = useState('all');
   const [expandedCashbonPeriods, setExpandedCashbonPeriods] = useState({});
   const [manualCashbonModalOpen, setManualCashbonModalOpen] = useState(false);
+  const [approvedCashbonNominals, setApprovedCashbonNominals] = useState({});
   const [manualCashbonForm, setManualCashbonForm] = useState({
     employee_id: '',
     nominal: 0,
@@ -224,6 +266,43 @@ export default function AdminFinanceDashboard({ onBack }) {
     item: null,
     reason: '',
   });
+  const [editingCashbonId, setEditingCashbonId] = useState(null);
+  const [editCashbonNominal, setEditCashbonNominal] = useState('');
+
+  // State Laporan Kasir & Kas Outlet (Revenue Finance)
+  const [cashierReports, setCashierReports] = useState([]);
+  const [loadingCashierReports, setLoadingCashierReports] = useState(false);
+  const [selectedCashierOutlet, setSelectedCashierOutlet] = useState('all');
+  const [cashierDateFilter, setCashierDateFilter] = useState(getLocalDateString());
+  const [selectedReportDetail, setSelectedReportDetail] = useState(null);
+  const [verifyingReportId, setVerifyingReportId] = useState(null);
+  const [expandedReports, setExpandedReports] = useState({});
+
+  // State Persetujuan Izin & Koreksi Keterlambatan
+  const [leaveRequests, setLeaveRequests] = useState([]);
+  const [loadingLeaves, setLoadingLeaves] = useState(false);
+  const [leaveFilter, setLeaveFilter] = useState('pending'); // 'pending' | 'approved' | 'rejected' | 'all'
+  const [previewDocUrl, setPreviewDocUrl] = useState(null);
+  const [rejectNoteModal, setRejectNoteModal] = useState({ open: false, type: '', id: '', name: '', note: '' });
+  const [expandedLeavePeriods, setExpandedLeavePeriods] = useState({});
+  const [expandedCorrectionPeriods, setExpandedCorrectionPeriods] = useState({});
+  const [loadingCorrections, setLoadingCorrections] = useState(false);
+
+  const toggleLeavePeriod = (period) => {
+    setExpandedLeavePeriods((prev) => ({ ...prev, [period]: !prev[period] }));
+  };
+  const toggleCorrectionPeriod = (period) => {
+    setExpandedCorrectionPeriods((prev) => ({ ...prev, [period]: !prev[period] }));
+  };
+
+  const pendingLeaves = leaveRequests.filter((l) => l.status === 'Menunggu');
+  const filteredLeaves = leaveRequests.filter((l) => {
+    if (leaveFilter === 'pending') return l.status === 'Menunggu';
+    if (leaveFilter === 'approved') return l.status === 'Disetujui';
+    if (leaveFilter === 'rejected') return l.status === 'Ditolak';
+    return true;
+  });
+  const pendingCorrections = (lateCorrections || []).filter((c) => c.status === 'pending');
 
   // Helper mendapatkan periode bulan sebelumnya
   const getPreviousPeriod = (m, y) => {
@@ -285,46 +364,372 @@ export default function AdminFinanceDashboard({ onBack }) {
     }
   };
 
-  // Handler Persetujuan (ACC) Kasbon oleh Finance
-  const handleApproveCashbon = async (item) => {
+  // Handler Persetujuan (ACC) Kasbon oleh Finance (bisa dengan nominal koreksi)
+  const handleApproveCashbon = async (item, customNominal = null) => {
     try {
       const nowIso = new Date().toISOString();
-      const { error } = await supabase
+      const approvedAmount = (customNominal !== null && customNominal !== undefined && customNominal !== '')
+        ? Number(customNominal)
+        : Number(item.nominal);
+      const originalAmount = Number(item.original_nominal || item.nominal);
+
+      const updateData = {
+        nominal: approvedAmount,
+        status: 'Disetujui',
+        approved_by: 'Finance',
+        approved_at: nowIso,
+      };
+
+      if (approvedAmount !== originalAmount) {
+        updateData.rejection_reason = `Nominal disetujui Rp ${approvedAmount.toLocaleString('id-ID')} (Pengajuan awal Rp ${originalAmount.toLocaleString('id-ID')})`;
+      }
+
+      // Coba simpan beserta original_nominal ke Supabase
+      const fullUpdateData = {
+        ...updateData,
+        original_nominal: originalAmount,
+      };
+
+      let { error } = await supabase
         .from('cashbons')
-        .update({
-          status: 'Disetujui',
-          approved_by: 'Finance',
-          approved_at: nowIso,
-        })
+        .update(fullUpdateData)
         .eq('id', item.id);
+
+      // Fallback jika kolom original_nominal belum ada di skema Supabase
+      if (error && error.code === 'PGRST204') {
+        const retryRes = await supabase
+          .from('cashbons')
+          .update(updateData)
+          .eq('id', item.id);
+        error = retryRes.error;
+      }
+
+      if (error) {
+        console.warn('Supabase approve cashbon notice:', error);
+      }
+
+      const itemWithUpdate = {
+        ...item,
+        ...updateData,
+        nominal: approvedAmount,
+        original_nominal: originalAmount,
+      };
 
       if (typeof window !== 'undefined') {
         try {
           const local = JSON.parse(localStorage.getItem('pwa_cashbons_local') || '[]');
           const idx = local.findIndex((c) => c.id === item.id);
           if (idx >= 0) {
-            local[idx] = { ...local[idx], status: 'Disetujui', approved_by: 'Finance', approved_at: nowIso };
-            localStorage.setItem('pwa_cashbons_local', JSON.stringify(local));
+            local[idx] = { ...local[idx], ...itemWithUpdate };
+          } else {
+            local.push(itemWithUpdate);
           }
+          localStorage.setItem('pwa_cashbons_local', JSON.stringify(local));
           window.dispatchEvent(new Event('pwa_cashbons_updated'));
         } catch (e) {}
       }
 
       setCashbonRequests((prev) =>
         prev.map((c) =>
-          c.id === item.id ? { ...c, status: 'Disetujui', approved_by: 'Finance', approved_at: nowIso } : c
+          c.id === item.id ? { ...c, ...itemWithUpdate } : c
         )
       );
 
       setSalaryMsg({
         type: 'success',
-        text: `Kasbon ${item.employee_name} sebesar Rp ${Number(item.nominal).toLocaleString('id-ID')} DISETUJUI dan akan memotong slip gaji periode ${item.target_period || 'berjalan'}!`,
+        text: `Kasbon ${item.employee_name} disetujui sebesar Rp ${approvedAmount.toLocaleString('id-ID')}${approvedAmount !== originalAmount ? ` (dikoreksi dari pengajuan Rp ${originalAmount.toLocaleString('id-ID')})` : ''} dan otomatis memotong slip gaji!`,
       });
       setTimeout(() => setSalaryMsg({ type: '', text: '' }), 4000);
     } catch (err) {
       console.error('Approve cashbon error:', err);
       alert(`Gagal menyetujui kasbon: ${err.message}`);
     }
+  };
+
+  // Handler Edit Nominal Kasbon pada Riwayat Keputusan
+  const handleSaveEditNominal = async (item, newNominal) => {
+    const newAmount = Number(newNominal);
+    if (isNaN(newAmount) || newAmount < 0) {
+      alert('Nominal harus berupa angka valid (minimal Rp 0).');
+      return;
+    }
+
+    try {
+      const originalAmount = Number(item.original_nominal || item.nominal);
+      const updateData = {
+        nominal: newAmount,
+      };
+
+      if (newAmount !== originalAmount) {
+        updateData.rejection_reason = (item.status === 'Disetujui' || item.status === 'approved')
+          ? `Nominal disetujui Rp ${newAmount.toLocaleString('id-ID')} (Pengajuan awal Rp ${originalAmount.toLocaleString('id-ID')})`
+          : item.rejection_reason;
+      }
+
+      const fullUpdateData = {
+        ...updateData,
+        original_nominal: originalAmount,
+      };
+
+      let { error } = await supabase
+        .from('cashbons')
+        .update(fullUpdateData)
+        .eq('id', item.id);
+
+      if (error && error.code === 'PGRST204') {
+        const retryRes = await supabase
+          .from('cashbons')
+          .update(updateData)
+          .eq('id', item.id);
+        error = retryRes.error;
+      }
+
+      if (error) {
+        console.warn('Supabase update nominal notice:', error);
+      }
+
+      const itemWithUpdate = {
+        ...item,
+        ...updateData,
+        nominal: newAmount,
+        original_nominal: originalAmount,
+      };
+
+      if (typeof window !== 'undefined') {
+        try {
+          const local = JSON.parse(localStorage.getItem('pwa_cashbons_local') || '[]');
+          const idx = local.findIndex((c) => c.id === item.id);
+          if (idx >= 0) {
+            local[idx] = { ...local[idx], ...itemWithUpdate };
+          }
+          localStorage.setItem('pwa_cashbons_local', JSON.stringify(local));
+          window.dispatchEvent(new Event('pwa_cashbons_updated'));
+        } catch (e) {}
+      }
+
+      setCashbonRequests((prev) =>
+        prev.map((c) => (c.id === item.id ? { ...c, ...itemWithUpdate } : c))
+      );
+
+      setEditingCashbonId(null);
+      setSalaryMsg({
+        type: 'success',
+        text: `Nominal kasbon ${item.employee_name} berhasil diperbarui menjadi ${formatRupiah(newAmount)}!`,
+      });
+      setTimeout(() => setSalaryMsg({ type: '', text: '' }), 4000);
+    } catch (err) {
+      console.error('Update cashbon nominal error:', err);
+      alert(`Gagal memperbarui nominal kasbon: ${err.message}`);
+    }
+  };
+
+  // =================== HANDLER LAPORAN KASIR & KAS OUTLET ===================
+  const toggleExpandReport = (id) => {
+    setExpandedReports((prev) => ({
+      ...prev,
+      [id]: !prev[id],
+    }));
+  };
+
+  const fetchCashierReports = async () => {
+    setLoadingCashierReports(true);
+    try {
+      let query = supabase
+        .from('outlet_cash_reports')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      if (cashierDateFilter) {
+        query = query.eq('report_date', cashierDateFilter);
+      }
+
+      const { data, error } = await query;
+      let combined = [];
+
+      if (!error && Array.isArray(data)) {
+        combined = [...data];
+      }
+
+      // Check resilient local storage cache
+      try {
+        const local = JSON.parse(localStorage.getItem('pwa_outlet_cash_reports') || '[]');
+        if (Array.isArray(local)) {
+          local.forEach((item) => {
+            if (!combined.some((c) => c.id === item.id)) {
+              if (!cashierDateFilter || item.report_date === cashierDateFilter) {
+                combined.push(item);
+              }
+            }
+          });
+        }
+      } catch (e) {}
+
+      combined.sort((a, b) => new Date(b.created_at || b.report_date) - new Date(a.created_at || a.report_date));
+      setCashierReports(combined);
+    } catch (e) {
+      console.warn('Fetch cashier reports error in Finance:', e);
+    } finally {
+      setLoadingCashierReports(false);
+    }
+  };
+
+  const handleVerifyCashierReport = async (report) => {
+    if (!report?.id) return;
+    setVerifyingReportId(report.id);
+    try {
+      const { error } = await supabase
+        .from('outlet_cash_reports')
+        .update({ status: 'Diverifikasi Finance' })
+        .eq('id', report.id);
+
+      if (error) console.warn('Supabase verify report warning:', error);
+
+      setCashierReports((prev) =>
+        prev.map((r) => (r.id === report.id ? { ...r, status: 'Diverifikasi Finance' } : r))
+      );
+
+      try {
+        const local = JSON.parse(localStorage.getItem('pwa_outlet_cash_reports') || '[]');
+        const updated = local.map((r) => (r.id === report.id ? { ...r, status: 'Diverifikasi Finance' } : r));
+        localStorage.setItem('pwa_outlet_cash_reports', JSON.stringify(updated));
+      } catch (e) {}
+
+      if (selectedReportDetail?.id === report.id) {
+        setSelectedReportDetail((prev) => ({ ...prev, status: 'Diverifikasi Finance' }));
+      }
+
+      setSalaryMsg({ type: 'success', text: `Laporan ${report.branch} (${report.shift_name}) berhasil diverifikasi Finance!` });
+      setTimeout(() => setSalaryMsg({ type: '', text: '' }), 4000);
+    } catch (e) {
+      setSalaryMsg({ type: 'error', text: 'Gagal memverifikasi laporan.' });
+    } finally {
+      setVerifyingReportId(null);
+    }
+  };
+
+  const handleArchiveReport = async (report) => {
+    if (!report?.id) return;
+    if (!window.confirm(`Yakin ingin mengarsipkan / membatalkan laporan dari ${report.branch} ini? Laporan tidak akan dihitung di total omset.`)) return;
+    
+    try {
+      const { error } = await supabase
+        .from('outlet_cash_reports')
+        .update({ is_archived: true })
+        .eq('id', report.id);
+
+      if (error) console.warn('Supabase archive report warning:', error);
+
+      setCashierReports((prev) =>
+        prev.map((r) => (r.id === report.id ? { ...r, is_archived: true } : r))
+      );
+
+      try {
+        const local = JSON.parse(localStorage.getItem('pwa_outlet_cash_reports') || '[]');
+        const updated = local.map((r) => (r.id === report.id ? { ...r, is_archived: true } : r));
+        localStorage.setItem('pwa_outlet_cash_reports', JSON.stringify(updated));
+      } catch (e) {}
+
+      if (selectedReportDetail?.id === report.id) {
+        setSelectedReportDetail((prev) => ({ ...prev, is_archived: true }));
+      }
+
+      setSalaryMsg({ type: 'success', text: 'Laporan berhasil diarsipkan.' });
+      setTimeout(() => setSalaryMsg({ type: '', text: '' }), 4000);
+    } catch (e) {
+      setSalaryMsg({ type: 'error', text: 'Gagal mengarsipkan laporan.' });
+    }
+  };
+
+  const handleRestoreReport = async (report) => {
+    if (!report?.id) return;
+    if (!window.confirm(`Yakin ingin memulihkan laporan dari ${report.branch} (${report.report_date}) ini? Laporan akan kembali aktif dan dihitung di total omset.`)) return;
+    
+    try {
+      const { error } = await supabase
+        .from('outlet_cash_reports')
+        .update({ is_archived: false })
+        .eq('id', report.id);
+
+      if (error) console.warn('Supabase restore report warning:', error);
+
+      setCashierReports((prev) =>
+        prev.map((r) => (r.id === report.id ? { ...r, is_archived: false } : r))
+      );
+
+      try {
+        const local = JSON.parse(localStorage.getItem('pwa_outlet_cash_reports') || '[]');
+        const updated = local.map((r) => (r.id === report.id ? { ...r, is_archived: false } : r));
+        localStorage.setItem('pwa_outlet_cash_reports', JSON.stringify(updated));
+      } catch (e) {}
+
+      if (selectedReportDetail?.id === report.id) {
+        setSelectedReportDetail((prev) => ({ ...prev, is_archived: false }));
+      }
+
+      setSalaryMsg({ type: 'success', text: 'Laporan berhasil dipulihkan dan kembali aktif di omset.' });
+      setTimeout(() => setSalaryMsg({ type: '', text: '' }), 4000);
+    } catch (e) {
+      setSalaryMsg({ type: 'error', text: 'Gagal memulihkan laporan.' });
+    }
+  };
+
+  // Export Laporan Kasir & Kas Outlet ke CSV
+  const handleExportRevenueCSV = (reportsToExport) => {
+    const list = Array.isArray(reportsToExport) ? reportsToExport : cashierReports;
+    if (list.length === 0) {
+      alert('Tidak ada data laporan kasir untuk diekspor.');
+      return;
+    }
+
+    const headers = [
+      "Tanggal",
+      "Outlet",
+      "Shift",
+      "Kasir",
+      "Modal Awal",
+      "Penjualan Tunai",
+      "Penjualan QRIS",
+      "Total Omzet",
+      "Pengeluaran (Petty Cash)",
+      "Rincian Pengeluaran",
+      "Uang Fisik Kasir",
+      "Selisih Kas",
+      "Status",
+      "Catatan Kasir"
+    ];
+
+    const rows = list.map((r) => {
+      const totalOmzet = Number(r.total_income) || ((Number(r.income_cash) || 0) + (Number(r.income_qris) || 0));
+      return [
+        r.report_date || '',
+        r.branch || '',
+        r.shift_name || '',
+        r.cashier_name || '',
+        r.starting_cash || 0,
+        r.income_cash || 0,
+        r.income_qris || 0,
+        totalOmzet,
+        r.expense_amount || 0,
+        (r.expense_notes || '').replace(/"/g, '""').replace(/\n/g, ' '),
+        r.actual_cash_counted || 0,
+        r.cash_difference || 0,
+        r.is_archived ? 'Dibatalkan/Arsip' : (r.status || 'Terkirim'),
+        (r.notes || '').replace(/"/g, '""').replace(/\n/g, ' ')
+      ].map((v) => `"${v}"`).join(",");
+    });
+
+    const csvContent = "\uFEFF" + [headers.join(","), ...rows].join("\r\n");
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const dateLabel = cashierDateFilter ? cashierDateFilter : 'Semua';
+    const outletLabel = selectedCashierOutlet !== 'all' ? `_${selectedCashierOutlet.replace(/\s+/g, '_')}` : '';
+    link.setAttribute("href", url);
+    link.setAttribute("download", `Laporan_Kas_Outlet_${dateLabel}${outletLabel}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   // Handler Penolakan Kasbon oleh Finance
@@ -452,9 +857,100 @@ export default function AdminFinanceDashboard({ onBack }) {
     }
   };
 
+  // =================== HANDLER IZIN & KOREKSI KETERLAMBATAN ===================
+  const fetchLeaves = async () => {
+    setLoadingLeaves(true);
+    try {
+      const { data, error } = await supabase
+        .from('leaves')
+        .select(`*, employees:employee_id (full_name, phone, branch, position)`)
+        .order('created_at', { ascending: false });
+
+      if (!error && data) {
+        setLeaveRequests(data);
+      }
+    } catch (e) {
+      console.warn('Fetch leaves error in Finance:', e);
+    } finally {
+      setLoadingLeaves(false);
+    }
+  };
+
+  const handleRefreshCorrections = async () => {
+    setLoadingCorrections(true);
+    if (typeof loadLateCorrections === 'function') {
+      await loadLateCorrections();
+    }
+    setLoadingCorrections(false);
+  };
+
+  const handleApproveLeave = async (leaveId, staffName) => {
+    const res = await approveLeaveRequest(leaveId);
+    if (res?.success) {
+      setSalaryMsg({ type: 'success', text: `Pengajuan izin ${staffName || ''} berhasil DISETUJUI.` });
+      setTimeout(() => setSalaryMsg({ type: '', text: '' }), 4000);
+      fetchLeaves();
+    } else {
+      setSalaryMsg({ type: 'error', text: res?.error || 'Gagal menyetujui izin.' });
+      setTimeout(() => setSalaryMsg({ type: '', text: '' }), 4000);
+    }
+  };
+
+  const handleApproveCorrection = async (correctionId, staffName) => {
+    const res = await approveLateCorrection(correctionId, 'Disetujui & Denda Dihapuskan oleh Finance');
+    if (res?.success) {
+      setSalaryMsg({ type: 'success', text: `Koreksi keterlambatan ${staffName || ''} DISETUJUI. Denda Rp 10.000 telah dibebaskan.` });
+      setTimeout(() => setSalaryMsg({ type: '', text: '' }), 4000);
+      handleRefreshCorrections();
+    } else {
+      setSalaryMsg({ type: 'error', text: 'Gagal menyetujui koreksi.' });
+      setTimeout(() => setSalaryMsg({ type: '', text: '' }), 4000);
+    }
+  };
+
+  const handleOpenRejectNoteModal = (type, id, name) => {
+    setRejectNoteModal({ open: true, type, id, name, note: '' });
+  };
+
+  const handleConfirmRejectNote = async () => {
+    const { type, id, name, note } = rejectNoteModal;
+    if (!note.trim()) {
+      alert('Mohon isi alasan penolakan.');
+      return;
+    }
+
+    if (type === 'leave') {
+      const res = await rejectLeaveRequest(id, note.trim());
+      if (res?.success) {
+        setSalaryMsg({ type: 'success', text: `Pengajuan izin ${name} ditolak.` });
+        setTimeout(() => setSalaryMsg({ type: '', text: '' }), 4000);
+        fetchLeaves();
+      } else {
+        setSalaryMsg({ type: 'error', text: res?.error || 'Gagal menolak izin.' });
+        setTimeout(() => setSalaryMsg({ type: '', text: '' }), 4000);
+      }
+    } else if (type === 'correction') {
+      const res = await rejectLateCorrection(id, note.trim());
+      if (res?.success) {
+        setSalaryMsg({ type: 'success', text: `Koreksi keterlambatan ${name} ditolak.` });
+        setTimeout(() => setSalaryMsg({ type: '', text: '' }), 4000);
+        handleRefreshCorrections();
+      } else {
+        setSalaryMsg({ type: 'error', text: 'Gagal menolak koreksi.' });
+        setTimeout(() => setSalaryMsg({ type: '', text: '' }), 4000);
+      }
+    }
+
+    setRejectNoteModal({ open: false, type: '', id: '', name: '', note: '' });
+  };
+
   // Fetch real payslips & employees from Supabase on mount
   const loadInitialData = async () => {
     fetchCashbonRequests();
+    fetchLeaves();
+    if (typeof loadLateCorrections === 'function') {
+      loadLateCorrections();
+    }
     try {
         // 1. Muat karyawan (staf aktif)
         const { data: emps } = await supabase
@@ -652,12 +1148,29 @@ export default function AdminFinanceDashboard({ onBack }) {
     };
     window.addEventListener('pwa_cashbons_updated', handleCashbonUpdate);
 
+    // Listener sinkronisasi laporan kasir & kas outlet
+    const handleCashierReportsUpdate = () => {
+      fetchCashierReports();
+    };
+    window.addEventListener('pwa_outlet_cash_reports_updated', handleCashierReportsUpdate);
+
     return () => {
       window.removeEventListener('pwa_salary_package_updated', handlePackageUpdate);
       window.removeEventListener('pwa_payslips_deleted', handlePayslipDeleted);
       window.removeEventListener('pwa_cashbons_updated', handleCashbonUpdate);
+      window.removeEventListener('pwa_outlet_cash_reports_updated', handleCashierReportsUpdate);
     };
   }, []);
+
+  useEffect(() => {
+    if (payrollSubTab === 'revenue') {
+      fetchCashierReports();
+    } else if (payrollSubTab === 'leaves') {
+      fetchLeaves();
+    } else if (payrollSubTab === 'corrections') {
+      handleRefreshCorrections();
+    }
+  }, [payrollSubTab, cashierDateFilter]);
 
   // Helper mencari apakah staf sudah memiliki slip gaji di periode tertentu
   const findExistingSlip = (empId, empName, targetPeriod) => {
@@ -2180,7 +2693,7 @@ export default function AdminFinanceDashboard({ onBack }) {
   const handleApproveOvertimeItem = async (ot, inputNominal = null) => {
     const finalNominal = inputNominal !== null && inputNominal !== undefined && inputNominal !== ''
       ? Number(inputNominal)
-      : (ot.nominal > 0 ? Number(ot.nominal) : Number(ot.hours || 1) * 15000);
+      : (ot.nominal > 0 ? Number(ot.nominal) : Number(ot.hours || 1) * 10000);
 
     setActionLoading(true);
     try {
@@ -2396,6 +2909,42 @@ export default function AdminFinanceDashboard({ onBack }) {
               <CalendarCheck className="w-4 h-4 shrink-0" />
               <span>Daftar Hadir</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => setPayrollSubTab('leaves')}
+              className={`px-3 py-2.5 rounded-xl text-xs font-black transition flex items-center justify-center gap-1.5 relative shrink-0 cursor-pointer ${
+                payrollSubTab === 'leaves'
+                  ? 'bg-white text-[#2563EB] shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <FileText className="w-4 h-4 shrink-0" />
+              <span className="truncate">Izin / Cuti / Sakit</span>
+              {pendingLeaves.length > 0 && (
+                <span className="bg-rose-500 text-white text-[10px] font-black px-1.5 py-0.2 rounded-full shadow-xs animate-pulse">
+                  {pendingLeaves.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPayrollSubTab('corrections')}
+              className={`px-3 py-2.5 rounded-xl text-xs font-black transition flex items-center justify-center gap-1.5 relative shrink-0 cursor-pointer ${
+                payrollSubTab === 'corrections'
+                  ? 'bg-white text-[#EA580C] shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Clock className="w-4 h-4 shrink-0" />
+              <span className="truncate">Koreksi Keterlambatan</span>
+              {pendingCorrections.length > 0 && (
+                <span className="bg-rose-500 text-white text-[10px] font-black px-1.5 py-0.2 rounded-full shadow-xs animate-pulse">
+                  {pendingCorrections.length}
+                </span>
+              )}
+            </button>
           </div>
 
           {/* ================= NESTED TABS UNTUK GAJI ================= */}
@@ -2426,26 +2975,718 @@ export default function AdminFinanceDashboard({ onBack }) {
             </div>
           )}
 
-          {/* ================= SUB-TAB: KELOLA REVENUE ================= */}
-          {payrollSubTab === 'revenue' && (
-            <div className="space-y-4 animate-in fade-in duration-200">
-              <div className="bg-white rounded-3xl p-8 border border-slate-200 shadow-sm flex flex-col items-center justify-center text-center space-y-4">
-                <div className="w-16 h-16 bg-blue-50 text-blue-500 rounded-full flex items-center justify-center">
-                  <Sparkles className="w-8 h-8" />
+          {/* ================= SUB-TAB: KAS OUTLET & REVENUE ================= */}
+          {payrollSubTab === 'revenue' && (() => {
+            const filteredCashier = cashierReports.filter((r) => {
+              if (selectedCashierOutlet === 'all') return true;
+              const dbBranch = (r.branch || '').toLowerCase().replace(/\s/g, '');
+              const filterBranch = selectedCashierOutlet.toLowerCase().replace(/\s/g, '');
+              return dbBranch.includes(filterBranch);
+            });
+
+            const activeCashier = filteredCashier.filter((r) => !r.is_archived);
+
+            const totalOmzet = activeCashier.reduce((sum, r) => sum + (Number(r.total_income) || (Number(r.income_cash) || 0) + (Number(r.income_qris) || 0)), 0);
+            const totalCash = activeCashier.reduce((sum, r) => sum + (Number(r.income_cash) || 0), 0);
+            const totalQris = activeCashier.reduce((sum, r) => sum + (Number(r.income_qris) || 0), 0);
+
+            return (
+              <div className="space-y-3.5 animate-in fade-in duration-200">
+                {/* Header Card (Clean & Minimalist) */}
+                <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0 border border-emerald-100">
+                      <Banknote className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <h4 className="text-xs sm:text-sm font-black text-slate-900 truncate">
+                        Laporan Kasir &amp; Kas Outlet
+                      </h4>
+                      <p className="text-[10px] font-semibold text-slate-500 mt-0.5">
+                        {filteredCashier.length} Laporan Diterima
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleExportRevenueCSV(filteredCashier)}
+                      disabled={filteredCashier.length === 0}
+                      className="p-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-600 hover:text-emerald-700 text-xs font-bold transition flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      title="Export CSV Laporan Kas Outlet"
+                      aria-label="Export CSV"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={fetchCashierReports}
+                      disabled={loadingCashierReports}
+                      className="p-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-bold transition flex items-center justify-center cursor-pointer"
+                      title="Segarkan data laporan kasir"
+                      aria-label="Segarkan Data"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${loadingCashierReports ? 'animate-spin text-emerald-600' : ''}`} />
+                    </button>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="text-lg font-black text-slate-800">Coming Soon!</h3>
-                  <p className="text-sm text-slate-500 mt-1">
-                    Fitur <strong>Kelola Revenue</strong> sedang dalam tahap pengembangan dan akan segera hadir.
-                  </p>
+
+                {/* Filter Date & Outlet Bar */}
+                <div className="bg-white rounded-2xl p-3 border border-slate-200 shadow-xs space-y-2.5">
+                  {/* Tanggal Selector */}
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1 flex items-center bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 focus-within:border-emerald-500 focus-within:bg-white transition">
+                      <Calendar className="w-3.5 h-3.5 text-slate-400 mr-2 shrink-0" />
+                      <input
+                        type="date"
+                        value={cashierDateFilter}
+                        onChange={(e) => setCashierDateFilter(e.target.value)}
+                        className="w-full bg-transparent text-xs font-bold text-slate-900 focus:outline-none cursor-pointer"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCashierDateFilter(getLocalDateString())}
+                      className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition cursor-pointer shrink-0"
+                    >
+                      Hari Ini
+                    </button>
+                  </div>
+
+                  {/* Outlet Pills */}
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-none text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCashierOutlet('all')}
+                      className={`px-3 py-1.5 rounded-xl font-bold transition whitespace-nowrap cursor-pointer ${
+                        selectedCashierOutlet === 'all'
+                          ? 'bg-slate-900 text-white shadow-xs'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      Semua Cabang
+                    </button>
+                    {safeOutlets.map((o) => (
+                      <button
+                        key={o.id}
+                        type="button"
+                        onClick={() => setSelectedCashierOutlet(o.name)}
+                        className={`px-3 py-1.5 rounded-xl font-bold transition whitespace-nowrap cursor-pointer ${
+                          selectedCashierOutlet.toLowerCase() === o.name.toLowerCase()
+                            ? 'bg-emerald-600 text-white shadow-xs'
+                            : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                        }`}
+                      >
+                        {o.name}
+                      </button>
+                    ))}
+                  </div>
                 </div>
+
+                {/* KPI Summary 3-Cards Grid */}
+                <div className="grid grid-cols-3 gap-2">
+                  {/* Omzet Total */}
+                  <div className="bg-white rounded-xl p-2.5 sm:p-3 border border-slate-200/90 shadow-2xs space-y-1">
+                    <div className="flex items-center justify-between text-slate-500">
+                      <span className="text-[10px] font-semibold">Total omset</span>
+                      <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
+                    </div>
+                    <div className="text-xs sm:text-sm font-black text-slate-900 truncate">
+                      {formatRupiah(totalOmzet)}
+                    </div>
+                  </div>
+
+                  {/* Penjualan Tunai */}
+                  <div className="bg-white rounded-xl p-2.5 sm:p-3 border border-slate-200/90 shadow-2xs space-y-1">
+                    <div className="flex items-center justify-between text-slate-500">
+                      <span className="text-[10px] font-semibold">Tunai</span>
+                      <Banknote className="w-3.5 h-3.5 text-emerald-600" />
+                    </div>
+                    <div className="text-xs sm:text-sm font-black text-emerald-700 truncate">
+                      {formatRupiah(totalCash)}
+                    </div>
+                  </div>
+
+                  {/* Non-Tunai / QRIS */}
+                  <div className="bg-white rounded-xl p-2.5 sm:p-3 border border-slate-200/90 shadow-2xs space-y-1">
+                    <div className="flex items-center justify-between text-slate-500">
+                      <span className="text-[10px] font-semibold">Non-tunai</span>
+                      <Wallet className="w-3.5 h-3.5 text-blue-600" />
+                    </div>
+                    <div className="text-xs sm:text-sm font-black text-blue-700 truncate">
+                      {formatRupiah(totalQris)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* List of Cashier Report Accordion Cards */}
+                {loadingCashierReports ? (
+                  <div className="bg-white rounded-2xl p-8 border border-slate-200 text-center">
+                    <RefreshCw className="w-6 h-6 text-emerald-600 animate-spin mx-auto mb-2" />
+                    <p className="text-xs text-slate-500 font-medium">Memuat data laporan kasir...</p>
+                  </div>
+                ) : filteredCashier.length === 0 ? (
+                  <div className="bg-white rounded-2xl p-8 border border-slate-200 text-center space-y-2">
+                    <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto">
+                      <Receipt className="w-6 h-6" />
+                    </div>
+                    <p className="text-xs font-bold text-slate-700">Belum ada laporan kasir untuk tanggal ini</p>
+                    <p className="text-[11px] text-slate-400">
+                      Laporan yang diinput kasir outlet akan otomatis muncul di sini secara realtime.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {filteredCashier.map((report) => {
+                      const isVerified = (report.status || '').toLowerCase().includes('verifikasi');
+                      const diff = Number(report.cash_difference) || 0;
+                      const isBalanced = diff === 0;
+                      const isShortage = diff < 0;
+                      const isExpanded = Boolean(expandedReports[report.id]);
+
+                      return (
+                        <div
+                          key={report.id}
+                          className={`w-full bg-white rounded-xl border border-slate-200/90 shadow-2xs overflow-hidden transition-all ${
+                            report.is_archived ? 'opacity-60 grayscale' : ''
+                          }`}
+                        >
+                          {/* Accordion Header / Summary Row */}
+                          <button
+                            type="button"
+                            onClick={() => toggleExpandReport(report.id)}
+                            className="w-full p-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 transition cursor-pointer select-none"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              <span className="px-3 py-1 rounded-lg bg-slate-900 text-white text-xs font-black tracking-wide shrink-0">
+                                {report.branch}
+                              </span>
+                              <div className="flex items-center gap-1.5 text-xs text-slate-600 font-semibold truncate">
+                                <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                <span>{report.report_date}</span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold ${
+                                  report.is_archived
+                                    ? 'bg-slate-100 text-slate-500 border border-slate-200'
+                                    : isVerified
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : 'bg-amber-50 text-amber-700 border border-amber-200'
+                                }`}
+                              >
+                                {report.is_archived ? (
+                                  <Archive className="w-3 h-3 text-slate-500" />
+                                ) : isVerified ? (
+                                  <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                                ) : (
+                                  <Clock className="w-3 h-3 text-amber-600" />
+                                )}
+                                <span>{report.is_archived ? 'Dibatalkan' : isVerified ? 'Diverifikasi' : 'Menunggu'}</span>
+                              </span>
+
+                              <div className="p-1 rounded-md text-slate-400">
+                                {isExpanded ? (
+                                  <ChevronUp className="w-4 h-4 text-slate-700" />
+                                ) : (
+                                  <ChevronDown className="w-4 h-4 text-slate-400" />
+                                )}
+                              </div>
+                            </div>
+                          </button>
+
+                          {/* Accordion Content / Rincian Lengkap */}
+                          {isExpanded && (
+                            <div className="p-4 pt-3.5 border-t border-slate-100 bg-slate-50/60 space-y-3.5">
+                              {/* Info Petugas Kasir & Jam */}
+                              <div className="flex items-center justify-between text-xs pb-2 border-b border-slate-200/70 flex-wrap gap-2">
+                                <div className="flex items-center gap-2 text-slate-700">
+                                  <span className="text-[11px] text-slate-400 font-medium">Kasir Bertugas:</span>
+                                  <span className="font-bold text-slate-900">{report.cashier_name}</span>
+                                  <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold">
+                                    {report.shift_name}
+                                  </span>
+                                </div>
+                                <div className="text-[11px] text-slate-400 font-mono">
+                                  Waktu Input: {report.created_at ? new Date(report.created_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : '-'} WIB
+                                </div>
+                              </div>
+
+                              {/* Finansial: Modal Awal, Breakdown Cash & QRIS, Total Omzet */}
+                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                {/* Modal Awal */}
+                                <div className="bg-white p-2.5 rounded-xl border border-slate-200/80 shadow-2xs space-y-0.5">
+                                  <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">Modal Awal Laci</span>
+                                  <span className="font-mono font-bold text-xs text-slate-800 block">
+                                    {formatRupiah(report.starting_cash || 0)}
+                                  </span>
+                                </div>
+
+                                {/* Penjualan Tunai */}
+                                <div className="bg-emerald-50/50 p-2.5 rounded-xl border border-emerald-200/60 shadow-2xs space-y-0.5">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[9px] font-bold text-emerald-700 uppercase tracking-wider block">Penjualan Tunai</span>
+                                    <Banknote className="w-3.5 h-3.5 text-emerald-600" />
+                                  </div>
+                                  <span className="font-mono font-black text-xs text-emerald-800 block">
+                                    {formatRupiah(report.income_cash || 0)}
+                                  </span>
+                                </div>
+
+                                {/* Penjualan Non-Tunai / QRIS */}
+                                <div className="bg-blue-50/50 p-2.5 rounded-xl border border-blue-200/60 shadow-2xs space-y-0.5">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[9px] font-bold text-blue-700 uppercase tracking-wider block">Non-Tunai / QRIS</span>
+                                    <Wallet className="w-3.5 h-3.5 text-blue-600" />
+                                  </div>
+                                  <span className="font-mono font-black text-xs text-blue-800 block">
+                                    {formatRupiah(report.income_qris || 0)}
+                                  </span>
+                                </div>
+
+                                {/* Total Omzet */}
+                                <div className="bg-slate-900 text-white p-2.5 rounded-xl shadow-2xs space-y-0.5">
+                                  <span className="text-[9px] font-bold text-slate-300 uppercase tracking-wider block">Total Omzet</span>
+                                  <span className="font-mono font-black text-xs text-white block">
+                                    {formatRupiah(report.total_income || (Number(report.income_cash || 0) + Number(report.income_qris || 0)))}
+                                  </span>
+                                </div>
+                              </div>
+
+                              {/* Uang Fisik di Laci & Status Selisih Kas */}
+                              <div className="flex items-center justify-between p-2.5 rounded-xl bg-white border border-slate-200/80 gap-2 flex-wrap">
+                                <div className="flex items-center gap-2">
+                                  <Wallet className="w-4 h-4 text-slate-500 shrink-0" />
+                                  <div>
+                                    <span className="text-[10px] text-slate-400 block font-medium">Uang Fisik Dihitung di Laci:</span>
+                                    <span className="font-mono font-black text-xs text-slate-900">
+                                      {formatRupiah(report.actual_cash_counted || 0)}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <div
+                                  className={`px-3 py-1 rounded-xl text-xs font-black flex items-center gap-1.5 ${
+                                    isBalanced
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : isShortage
+                                      ? 'bg-rose-100 text-rose-800'
+                                      : 'bg-blue-100 text-blue-800'
+                                  }`}
+                                >
+                                  {isBalanced ? (
+                                    <>
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                      <span>Kas Sesuai / Pas (Rp 0)</span>
+                                    </>
+                                  ) : isShortage ? (
+                                    <>
+                                      <AlertTriangle className="w-3.5 h-3.5" />
+                                      <span>Kas Kurang {formatRupiah(Math.abs(diff))}</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Check className="w-3.5 h-3.5" />
+                                      <span>Kas Lebih +{formatRupiah(diff)}</span>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Rincian Nota Belanja Operasional (Petty Cash) */}
+                              {(Number(report.expense_amount) > 0 || report.expense_notes) ? (
+                                <div className="bg-amber-50/70 border border-amber-200/80 rounded-xl p-3 space-y-1.5">
+                                  <div className="flex items-center justify-between text-xs font-bold text-amber-900">
+                                    <span className="flex items-center gap-1.5">
+                                      <Receipt className="w-3.5 h-3.5 text-amber-700" />
+                                      <span>Rincian Nota Belanja Operasional:</span>
+                                    </span>
+                                    <span className="font-mono font-black text-rose-700">
+                                      {formatRupiah(report.expense_amount || 0)}
+                                    </span>
+                                  </div>
+                                  <div className="text-xs font-mono text-amber-900 bg-white/80 p-2.5 rounded-lg border border-amber-200/50 whitespace-pre-line leading-relaxed">
+                                    {report.expense_notes || 'Tidak ada keterangan rincian nota belanja.'}
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="text-[11px] text-slate-400 italic bg-white p-2 rounded-xl border border-slate-100 flex items-center gap-1.5">
+                                  <Receipt className="w-3.5 h-3.5 text-slate-300" />
+                                  <span>Tidak ada pengeluaran operasional toko (Rp 0)</span>
+                                </div>
+                              )}
+
+                              {/* Catatan Kasir */}
+                              {report.notes && (
+                                <div className="text-xs text-slate-700 bg-white p-2.5 rounded-xl border border-slate-200/70 space-y-0.5">
+                                  <span className="text-[10px] font-bold text-slate-400 block uppercase tracking-wider">Catatan Kasir:</span>
+                                  <p className="font-medium text-slate-800">{report.notes}</p>
+                                </div>
+                              )}
+
+                              {/* Action Toolbar: Verifikasi dan Modal Detail */}
+                              <div className="pt-2 border-t border-slate-200/70 flex items-center justify-between gap-2 flex-wrap">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedReportDetail(report)}
+                                  className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                                >
+                                  <Eye className="w-3.5 h-3.5 text-slate-500" />
+                                  <span>Lihat Detail Modal</span>
+                                </button>
+
+                                <div className="flex items-center gap-2">
+                                  {/* Verifikasi Button (Finance) */}
+                                  {!report.is_archived && !isVerified ? (
+                                    <button
+                                      type="button"
+                                      disabled={verifyingReportId === report.id}
+                                      onClick={() => handleVerifyCashierReport(report)}
+                                      className="px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-50"
+                                    >
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                      <span>{verifyingReportId === report.id ? 'Memverifikasi...' : 'Verifikasi Finance'}</span>
+                                    </button>
+                                  ) : !report.is_archived && isVerified ? (
+                                    <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold">
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                      <span>Terverifikasi</span>
+                                    </span>
+                                  ) : null}
+
+                                  {/* Arsipkan / Pulihkan Button */}
+                                  {!report.is_archived ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleArchiveReport(report)}
+                                      className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold transition flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                                      title="Arsipkan / Batalkan laporan ini karena salah input"
+                                    >
+                                      <Archive className="w-3.5 h-3.5" />
+                                      <span>Arsip</span>
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRestoreReport(report)}
+                                      className="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold transition flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                                      title="Pulihkan laporan yang diarsipkan agar kembali aktif di omset"
+                                    >
+                                      <RotateCcw className="w-3.5 h-3.5" />
+                                      <span>Pulihkan Laporan</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* ================= SUB-TAB: DAFTAR HADIR (VERIFIKASI CUT-OFF PAYSLIP) ================= */}
           {payrollSubTab === 'attendance' && (
             <FinanceAttendanceAuditTab />
+          )}
+
+          {/* ================= SUB-TAB: PERSETUJUAN IZIN, CUTI & SAKIT ================= */}
+          {payrollSubTab === 'leaves' && (
+            <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs space-y-4 animate-in fade-in duration-200">
+              <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                <div>
+                  <h3 className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
+                    <FileText className="w-4 h-4 text-[#2563EB]" />
+                    <span>Persetujuan Izin, Cuti &amp; Sakit Staf</span>
+                  </h3>
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    Tinjau alasan staf, surat dokter, dan berikan persetujuan resmi.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={fetchLeaves}
+                  disabled={loadingLeaves}
+                  className="p-1.5 bg-slate-100 hover:bg-slate-200 rounded-xl text-slate-600 transition cursor-pointer"
+                  title="Segarkan data izin"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingLeaves ? 'animate-spin text-[#2563EB]' : ''}`} />
+                </button>
+              </div>
+
+              {/* Filter status izin */}
+              <div className="flex items-center gap-1.5 text-xs pb-1">
+                {[
+                  { id: 'pending', label: 'Menunggu' },
+                  { id: 'approved', label: 'Disetujui' },
+                  { id: 'rejected', label: 'Ditolak' },
+                  { id: 'all', label: 'Semua' },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setLeaveFilter(f.id)}
+                    className={`px-3 py-1 rounded-xl font-bold transition text-xs cursor-pointer ${
+                      leaveFilter === f.id
+                        ? 'bg-[#2563EB] text-white shadow-xs'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* List Izin */}
+              {loadingLeaves ? (
+                <div className="py-12 text-center text-xs text-slate-400 font-semibold flex items-center justify-center gap-2">
+                  <RefreshCw className="w-4 h-4 animate-spin text-[#2563EB]" />
+                  <span>Memuat pengajuan izin...</span>
+                </div>
+              ) : filteredLeaves.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-400">
+                  Tidak ada pengajuan izin dalam status ini.
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {Object.entries(groupDataByPeriod(filteredLeaves, 'start_date')).map(([period, items]) => {
+                    const isExpanded = expandedLeavePeriods[period] !== false;
+                    return (
+                      <div key={period} className="bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
+                        <button
+                          type="button"
+                          onClick={() => toggleLeavePeriod(period)}
+                          className="w-full p-3.5 bg-slate-100 flex items-center justify-between hover:bg-slate-200 transition cursor-pointer"
+                        >
+                          <span className="font-extrabold text-slate-800 text-xs">{period} ({items.length})</span>
+                          {isExpanded ? <ChevronUp className="w-4 h-4 text-slate-500" /> : <ChevronDown className="w-4 h-4 text-slate-500" />}
+                        </button>
+                        {isExpanded && (
+                          <div className="p-3.5 space-y-3">
+                            {items.map((l) => {
+                              const staffName = l.employees?.full_name || 'Staf';
+                              const branch = l.branch || l.employees?.branch || 'LazyBloom';
+
+                              return (
+                                <div
+                                  key={l.id}
+                                  className="p-3.5 bg-white rounded-2xl border border-slate-200/80 space-y-2.5 shadow-sm"
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div>
+                                      <span className="text-xs font-extrabold text-slate-900 block">{staffName}</span>
+                                      <span className="text-[10px] text-slate-500 font-medium">
+                                        {branch} &bull; {l.employees?.position || 'Staff'}
+                                      </span>
+                                    </div>
+                                    <span
+                                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                                        l.status === 'Disetujui'
+                                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                          : l.status === 'Ditolak'
+                                          ? 'bg-rose-100 text-rose-800 border-rose-300'
+                                          : 'bg-amber-100 text-amber-800 border-amber-300'
+                                      }`}
+                                    >
+                                      {l.status}
+                                    </span>
+                                  </div>
+
+                                  <div className="bg-slate-50/50 p-2.5 rounded-xl border border-slate-100 text-xs space-y-1">
+                                    <div className="flex items-center justify-between text-slate-700">
+                                      <span className="font-bold text-slate-800">{l.leave_type}</span>
+                                      <span className="text-[10px] text-slate-500">
+                                        {l.start_date} {l.end_date && l.end_date !== l.start_date ? `s/d ${l.end_date}` : ''}
+                                      </span>
+                                    </div>
+                                    <p className="text-slate-600 text-[11px] leading-relaxed italic">
+                                      &ldquo;{l.reason || 'Tidak ada alasan khusus'}&rdquo;
+                                    </p>
+
+                                    {/* Tombol Preview Dokumen */}
+                                    {l.document_url && (
+                                      <div className="pt-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => setPreviewDocUrl(l.document_url)}
+                                          className="text-[11px] font-bold text-blue-600 hover:text-blue-800 flex items-center gap-1 cursor-pointer"
+                                        >
+                                          <Eye className="w-3.5 h-3.5" />
+                                          <span>Lihat Lampiran / Surat Dokter</span>
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  {/* Action Buttons */}
+                                  {l.status === 'Menunggu' && (
+                                    <div className="flex items-center gap-2 pt-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleApproveLeave(l.id, staffName)}
+                                        className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 cursor-pointer shadow-xs"
+                                      >
+                                        <Check className="w-3.5 h-3.5" />
+                                        <span>Setujui Izin</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenRejectNoteModal('leave', l.id, staffName)}
+                                        className="flex-1 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 cursor-pointer shadow-xs"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                        <span>Tolak Izin</span>
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ================= SUB-TAB: PERSETUJUAN KOREKSI KETERLAMBATAN ================= */}
+          {payrollSubTab === 'corrections' && (
+            <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs space-y-4 animate-in fade-in duration-200">
+              <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                <div>
+                  <h3 className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
+                    <Clock className="w-4 h-4 text-[#EA580C]" />
+                    <span>Persetujuan Koreksi Keterlambatan (Bebas Denda)</span>
+                  </h3>
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    Tinjau pengajuan koreksi staf untuk membebaskan denda keterlambatan (Rp 10.000).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRefreshCorrections}
+                  disabled={loadingCorrections}
+                  className="p-1.5 bg-slate-100 hover:bg-slate-200 rounded-xl text-slate-600 transition cursor-pointer"
+                  title="Segarkan data koreksi"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingCorrections ? 'animate-spin text-[#EA580C]' : ''}`} />
+                </button>
+              </div>
+
+              {loadingCorrections ? (
+                <div className="py-12 text-center text-xs text-slate-400 font-semibold flex items-center justify-center gap-2">
+                  <RefreshCw className="w-4 h-4 animate-spin text-[#EA580C]" />
+                  <span>Memuat pengajuan koreksi...</span>
+                </div>
+              ) : (!lateCorrections || lateCorrections.length === 0) ? (
+                <div className="py-10 text-center text-xs text-slate-400">
+                  Belum ada pengajuan koreksi keterlambatan dari staf.
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {Object.entries(groupDataByPeriod(lateCorrections, 'attendance_date')).map(([period, items]) => {
+                    const isExpanded = expandedCorrectionPeriods[period] !== false;
+                    return (
+                      <div key={period} className="bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
+                        <button
+                          type="button"
+                          onClick={() => toggleCorrectionPeriod(period)}
+                          className="w-full p-3.5 bg-slate-100 flex items-center justify-between hover:bg-slate-200 transition cursor-pointer"
+                        >
+                          <span className="font-extrabold text-slate-800 text-xs">{period} ({items.length})</span>
+                          {isExpanded ? <ChevronUp className="w-4 h-4 text-slate-500" /> : <ChevronDown className="w-4 h-4 text-slate-500" />}
+                        </button>
+                        {isExpanded && (
+                          <div className="p-3.5 space-y-3">
+                            {items.map((c) => (
+                              <div
+                                key={c.id}
+                                className="p-3.5 bg-white rounded-2xl border border-slate-200/80 space-y-2.5 shadow-sm"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div>
+                                    <span className="text-xs font-extrabold text-slate-900 block">
+                                      {c.employee_name || 'Staf'}
+                                    </span>
+                                    <span className="text-[10px] text-slate-500 font-medium">
+                                      {c.branch} &bull; Tanggal: {c.attendance_date}
+                                    </span>
+                                  </div>
+                                  <span
+                                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                                      c.status === 'approved'
+                                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                        : c.status === 'rejected'
+                                        ? 'bg-rose-100 text-rose-800 border-rose-300'
+                                        : 'bg-amber-100 text-amber-800 border-amber-300'
+                                    }`}
+                                  >
+                                    {c.status === 'approved'
+                                      ? 'Disetujui (Bebas Denda)'
+                                      : c.status === 'rejected'
+                                      ? 'Ditolak'
+                                      : 'Menunggu Persetujuan'}
+                                  </span>
+                                </div>
+
+                                <div className="bg-slate-50/50 p-2.5 rounded-xl border border-slate-100 text-xs space-y-1">
+                                  <div className="flex items-center justify-between text-slate-700">
+                                    <span className="font-bold text-rose-600">Denda Asli: Rp 10.000</span>
+                                    <span className="text-[10px] text-slate-500">
+                                      Masuk: {c.check_in_time ? new Date(c.check_in_time).toLocaleTimeString('id-ID') : '-'}
+                                    </span>
+                                  </div>
+                                  <p className="text-slate-600 text-[11px] leading-relaxed italic">
+                                    Alasan Staf: &ldquo;{c.reason || 'Tidak ada alasan khusus'}&rdquo;
+                                  </p>
+                                  {c.review_notes && (
+                                    <p className="text-[10px] text-slate-500 border-t border-slate-100 pt-1 mt-1">
+                                      Catatan Keputusan: {c.review_notes}
+                                    </p>
+                                  )}
+                                </div>
+
+                                {/* Action Buttons */}
+                                {c.status === 'pending' && (
+                                  <div className="flex items-center gap-2 pt-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleApproveCorrection(c.id, c.employee_name)}
+                                      className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 cursor-pointer shadow-xs"
+                                    >
+                                      <Check className="w-3.5 h-3.5" />
+                                      <span>Setujui &amp; Hapus Denda</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenRejectNoteModal('correction', c.id, c.employee_name)}
+                                      className="flex-1 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 cursor-pointer shadow-xs"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                      <span>Tolak Koreksi</span>
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           )}
 
           {/* ================= SUB-TAB: PERSETUJUAN LEMBUR ================= */}
@@ -2528,7 +3769,7 @@ export default function AdminFinanceDashboard({ onBack }) {
                     {pendingOvertimes.map((ot) => {
                       const currentNominal = otNominals[ot.id] !== undefined
                         ? otNominals[ot.id]
-                        : (ot.nominal > 0 ? ot.nominal : Number(ot.hours || 1) * 15000);
+                        : (ot.nominal > 0 ? ot.nominal : Number(ot.hours || 1) * 10000);
 
                       return (
                         <div
@@ -2971,70 +4212,108 @@ export default function AdminFinanceDashboard({ onBack }) {
                           </div>
                         ) : (
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                            {pendingItems.map((item) => (
-                              <div
-                                key={item.id}
-                                className="bg-amber-50/40 border border-amber-200 rounded-2xl p-3.5 space-y-2.5 shadow-2xs"
-                              >
-                                <div className="flex items-start justify-between gap-2">
-                                  <div>
-                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                      <h5 className="text-xs font-black text-slate-900">
-                                        {item.employee_name}
-                                      </h5>
-                                      <span className="text-[9px] font-black px-2 py-0.5 rounded-md bg-blue-100 text-blue-800">
-                                        {item.branch || 'LazyBloom'}
+                            {pendingItems.map((item) => {
+                              const currentNominal = approvedCashbonNominals[item.id] !== undefined
+                                ? approvedCashbonNominals[item.id]
+                                : item.nominal;
+                              const isCorrected = Number(currentNominal) !== Number(item.nominal);
+
+                              return (
+                                <div
+                                  key={item.id}
+                                  className="bg-amber-50/40 border border-amber-200 rounded-2xl p-3.5 space-y-2.5 shadow-2xs"
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div>
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <h5 className="text-xs font-black text-slate-900">
+                                          {item.employee_name}
+                                        </h5>
+                                        <span className="text-[9px] font-black px-2 py-0.5 rounded-md bg-blue-100 text-blue-800">
+                                          {item.branch || 'LazyBloom'}
+                                        </span>
+                                      </div>
+                                      <span className="text-[10px] text-slate-500 block mt-0.5">
+                                        Diajukan: {formatIndonesianDate(item.date || item.created_at)}
                                       </span>
                                     </div>
-                                    <span className="text-[10px] text-slate-500 block mt-0.5">
-                                      Diajukan: {formatIndonesianDate(item.date || item.created_at)}
+
+                                    <span className="text-[9px] font-black text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-full shrink-0">
+                                      Potong Slip: {item.target_period || `${salaryMonth} ${salaryYear}`}
                                     </span>
                                   </div>
 
-                                  <span className="text-[9px] font-black text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-full shrink-0">
-                                    Potong Slip: {item.target_period || `${salaryMonth} ${salaryYear}`}
-                                  </span>
-                                </div>
+                                  <div className="bg-white p-2.5 rounded-xl border border-amber-150 space-y-2">
+                                    <div className="flex items-baseline justify-between">
+                                      <span className="text-[10px] font-bold text-slate-500">
+                                        Nominal Pengajuan Awal:
+                                      </span>
+                                      <span className="text-sm font-black text-slate-900">
+                                        {formatRupiah(item.nominal)}
+                                      </span>
+                                    </div>
+                                    <p className="text-[11px] text-slate-700 italic border-t border-slate-100 pt-1">
+                                      &ldquo;{item.reason || 'Tidak ada uraian alasan'}&rdquo;
+                                    </p>
 
-                                <div className="bg-white p-2.5 rounded-xl border border-amber-150">
-                                  <div className="flex items-baseline justify-between mb-1">
-                                    <span className="text-[10px] font-bold text-slate-500">
-                                      Nominal Kasbon Diminta:
-                                    </span>
-                                    <span className="text-sm font-black text-indigo-700">
-                                      {formatRupiah(item.nominal)}
-                                    </span>
+                                    {/* Input Koreksi Nominal oleh Finance */}
+                                    <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                      <div>
+                                        <label className="text-[10px] font-bold text-slate-700 block">
+                                          Nominal Disetujui (Bisa Dikoreksi):
+                                        </label>
+                                        {isCorrected && (
+                                          <span className="text-[9px] font-bold text-amber-600 block">
+                                            *Terkoreksi dari {formatRupiah(item.nominal)}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="relative w-full sm:w-44">
+                                        <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-black text-slate-400">Rp</span>
+                                        <input
+                                          type="number"
+                                          min="0"
+                                          step="10000"
+                                          value={currentNominal}
+                                          onChange={(e) =>
+                                            setApprovedCashbonNominals({
+                                              ...approvedCashbonNominals,
+                                              [item.id]: e.target.value,
+                                            })
+                                          }
+                                          className="w-full bg-slate-50 border border-slate-300 rounded-xl pl-8 pr-2.5 py-1 text-xs font-black text-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:bg-white"
+                                          placeholder="Contoh: 100000"
+                                        />
+                                      </div>
+                                    </div>
                                   </div>
-                                  <p className="text-[11px] text-slate-700 italic border-t border-slate-100 pt-1 mt-1">
-                                    &ldquo;{item.reason || 'Tidak ada uraian alasan'}&rdquo;
-                                  </p>
-                                </div>
 
-                                <div className="flex items-center justify-end gap-2 pt-1 border-t border-amber-150">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setRejectCashbonModalData({
-                                        open: true,
-                                        item,
-                                        reason: '',
-                                      })
-                                    }
-                                    className="px-3 py-1.5 rounded-xl text-[11px] font-bold text-rose-700 bg-white border border-rose-200 hover:bg-rose-50 transition cursor-pointer"
-                                  >
-                                    Tolak
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleApproveCashbon(item)}
-                                    className="px-3.5 py-1.5 rounded-xl text-[11px] font-black text-white bg-emerald-600 hover:bg-emerald-700 shadow-xs transition flex items-center gap-1 cursor-pointer"
-                                  >
-                                    <Check className="w-3.5 h-3.5" />
-                                    <span>ACC / Setujui Kasbon</span>
-                                  </button>
+                                  <div className="flex items-center justify-end gap-2 pt-1 border-t border-amber-150">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setRejectCashbonModalData({
+                                          open: true,
+                                          item,
+                                          reason: '',
+                                        })
+                                      }
+                                      className="px-3 py-1.5 rounded-xl text-[11px] font-bold text-rose-700 bg-white border border-rose-200 hover:bg-rose-50 transition cursor-pointer"
+                                    >
+                                      Tolak
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleApproveCashbon(item, currentNominal)}
+                                      className="px-3.5 py-1.5 rounded-xl text-[11px] font-black text-white bg-emerald-600 hover:bg-emerald-700 shadow-xs transition flex items-center gap-1 cursor-pointer active:scale-98"
+                                    >
+                                      <Check className="w-3.5 h-3.5" />
+                                      <span>ACC {formatRupiah(currentNominal || 0)}</span>
+                                    </button>
+                                  </div>
                                 </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         )}
                       </div>
@@ -3090,9 +4369,73 @@ export default function AdminFinanceDashboard({ onBack }) {
                                   </div>
 
                                   <div className="text-right shrink-0">
-                                    <div className="text-xs font-black text-slate-900">
-                                      {formatRupiah(item.nominal)}
-                                    </div>
+                                    {editingCashbonId === item.id ? (
+                                      <div className="flex items-center justify-end gap-1">
+                                        <div className="relative w-28">
+                                          <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[10px] font-black text-slate-400">Rp</span>
+                                          <input
+                                            type="number"
+                                            min="0"
+                                            step="10000"
+                                            value={editCashbonNominal}
+                                            onChange={(e) => setEditCashbonNominal(e.target.value)}
+                                            className="w-full bg-white border border-blue-400 rounded-lg pl-6 pr-1.5 py-0.5 text-xs font-black text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                                            autoFocus
+                                            onKeyDown={(e) => {
+                                              if (e.key === 'Enter') handleSaveEditNominal(item, editCashbonNominal);
+                                              if (e.key === 'Escape') setEditingCashbonId(null);
+                                            }}
+                                          />
+                                        </div>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleSaveEditNominal(item, editCashbonNominal)}
+                                          className="p-1 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 transition cursor-pointer"
+                                          title="Simpan Nominal"
+                                          aria-label="Simpan"
+                                        >
+                                          <Check className="w-3 h-3" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditingCashbonId(null)}
+                                          className="p-1 rounded-md bg-slate-200 text-slate-600 hover:bg-slate-300 transition cursor-pointer"
+                                          title="Batal"
+                                          aria-label="Batal"
+                                        >
+                                          <X className="w-3 h-3" />
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <div className="flex items-center justify-end gap-1.5">
+                                        <span className="text-xs font-black text-slate-900">
+                                          {formatRupiah(item.nominal)}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setEditingCashbonId(item.id);
+                                            setEditCashbonNominal(item.nominal);
+                                          }}
+                                          className="p-1 rounded-md text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition cursor-pointer"
+                                          title="Ubah nominal kasbon"
+                                          aria-label="Edit nominal"
+                                        >
+                                          <Edit3 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    )}
+
+                                    {(item.original_nominal && Number(item.original_nominal) !== Number(item.nominal)) && (
+                                      <div className="text-[9px] text-amber-600 font-bold">
+                                        Pengajuan: {formatRupiah(item.original_nominal)}
+                                      </div>
+                                    )}
+                                    {(!item.original_nominal && item.rejection_reason && item.rejection_reason.includes('Pengajuan awal')) && (
+                                      <div className="text-[9px] text-amber-600 font-bold">
+                                        {item.rejection_reason}
+                                      </div>
+                                    )}
                                     <div className="mt-0.5">
                                       {isApproved ? (
                                         <span className="inline-flex items-center gap-1 text-[9px] font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
@@ -4784,6 +6127,197 @@ export default function AdminFinanceDashboard({ onBack }) {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Modal Detail Laporan Kasir (Kas Outlet) */}
+      {selectedReportDetail && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90vh] overflow-y-auto">
+            {/* Header Modal */}
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold border border-emerald-100">
+                  <Banknote className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-slate-900">
+                    Laporan Kasir - {selectedReportDetail.branch}
+                  </h3>
+                  <p className="text-[10px] text-slate-500">
+                    {selectedReportDetail.shift_name} &bull; {selectedReportDetail.report_date}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedReportDetail(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-xl hover:bg-slate-100 transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Receipt Summary Card */}
+            <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200 space-y-2.5 font-mono text-xs">
+              <div className="flex justify-between text-slate-600">
+                <span>Kasir:</span>
+                <span className="font-bold text-slate-900">{selectedReportDetail.cashier_name}</span>
+              </div>
+              <div className="flex justify-between text-slate-600">
+                <span>Status:</span>
+                <span className={`font-bold ${(selectedReportDetail.status || '').toLowerCase().includes('verifikasi') ? 'text-emerald-600' : 'text-amber-600'}`}>
+                  {selectedReportDetail.status || 'Terkirim'}
+                </span>
+              </div>
+
+              <div className="border-t border-dashed border-slate-300 pt-2 space-y-1.5">
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Modal Awal Laci:</span>
+                  <span className="font-bold text-slate-800">{formatRupiah(selectedReportDetail.starting_cash || 0)}</span>
+                </div>
+                <div className="flex justify-between text-emerald-700">
+                  <span>+ Penjualan Tunai (Cash):</span>
+                  <span className="font-bold">{formatRupiah(selectedReportDetail.income_cash || 0)}</span>
+                </div>
+                <div className="flex justify-between text-blue-700">
+                  <span>+ Penjualan Non-Tunai (QRIS):</span>
+                  <span className="font-bold">{formatRupiah(selectedReportDetail.income_qris || 0)}</span>
+                </div>
+                <div className="flex justify-between font-black text-slate-900 pt-1 border-t border-slate-200">
+                  <span>= Total Omzet Penjualan:</span>
+                  <span>{formatRupiah(selectedReportDetail.total_income || (Number(selectedReportDetail.income_cash || 0) + Number(selectedReportDetail.income_qris || 0)))}</span>
+                </div>
+              </div>
+
+              <div className="border-t border-dashed border-slate-300 pt-2 space-y-1.5">
+                <div className="flex justify-between text-rose-700">
+                  <span>- Total Pengeluaran (Petty Cash):</span>
+                  <span className="font-bold">-{formatRupiah(selectedReportDetail.expense_amount || 0)}</span>
+                </div>
+                {selectedReportDetail.expense_notes && (
+                  <div className="bg-white p-2 rounded-xl border border-slate-200 text-[11px] text-slate-700 whitespace-pre-line">
+                    {selectedReportDetail.expense_notes}
+                  </div>
+                )}
+              </div>
+
+              <div className="border-t border-dashed border-slate-300 pt-2 space-y-1.5">
+                <div className="flex justify-between text-slate-700">
+                  <span>Ekspektasi Uang Kas Laci:</span>
+                  <span className="font-bold">{formatRupiah(selectedReportDetail.expected_cash || 0)}</span>
+                </div>
+                <div className="flex justify-between text-slate-900 font-bold">
+                  <span>Uang Fisik di Laci:</span>
+                  <span className="font-black text-sm">{formatRupiah(selectedReportDetail.actual_cash_counted || 0)}</span>
+                </div>
+                <div className="flex justify-between font-black pt-1">
+                  <span>Status Selisih Kas:</span>
+                  <span className={Number(selectedReportDetail.cash_difference) === 0 ? 'text-emerald-700' : Number(selectedReportDetail.cash_difference) < 0 ? 'text-rose-700' : 'text-blue-700'}>
+                    {Number(selectedReportDetail.cash_difference) === 0
+                      ? 'PAS (Rp 0)'
+                      : Number(selectedReportDetail.cash_difference) < 0
+                      ? `KURANG (${formatRupiah(selectedReportDetail.cash_difference)})`
+                      : `LEBIH (+${formatRupiah(selectedReportDetail.cash_difference)})`}
+                  </span>
+                </div>
+              </div>
+
+              {selectedReportDetail.notes && (
+                <div className="border-t border-dashed border-slate-300 pt-2 text-[11px] text-slate-600">
+                  <span className="font-bold">Catatan Kasir:</span> {selectedReportDetail.notes}
+                </div>
+              )}
+            </div>
+
+            {/* Buttons */}
+            <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setSelectedReportDetail(null)}
+                className="flex-1 py-2.5 rounded-xl border border-slate-200 text-slate-600 text-xs font-bold hover:bg-slate-50 transition cursor-pointer"
+              >
+                Tutup
+              </button>
+
+              {!selectedReportDetail.is_archived && !(selectedReportDetail.status || '').toLowerCase().includes('verifikasi') && (
+                <button
+                  type="button"
+                  disabled={verifyingReportId === selectedReportDetail.id}
+                  onClick={() => handleVerifyCashierReport(selectedReportDetail)}
+                  className="flex-1 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-black shadow-md shadow-purple-500/20 transition cursor-pointer disabled:opacity-50 flex items-center justify-center gap-1.5"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>{verifyingReportId === selectedReportDetail.id ? 'Memverifikasi...' : 'Verifikasi Finance'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= MODAL PREVIEW SURAT DOKTER / DOKUMEN IZIN ================= */}
+      {previewDocUrl && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="relative max-w-md w-full bg-slate-900 rounded-3xl overflow-hidden shadow-2xl border border-slate-800 p-2">
+            <button
+              type="button"
+              onClick={() => setPreviewDocUrl(null)}
+              className="absolute top-4 right-4 z-10 p-2 bg-black/60 text-white rounded-full hover:bg-black transition cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <img src={previewDocUrl} alt="Dokumen Izin" className="w-full h-auto rounded-2xl object-contain max-h-[80vh]" />
+          </div>
+        </div>
+      )}
+
+      {/* ================= MODAL ALASAN PENOLAKAN IZIN / KOREKSI ================= */}
+      {rejectNoteModal.open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="relative max-w-sm w-full bg-white rounded-3xl p-5 shadow-2xl border border-slate-100 space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <h4 className="text-xs font-black text-slate-900">
+                Alasan Penolakan ({rejectNoteModal.name})
+              </h4>
+              <button
+                type="button"
+                onClick={() => setRejectNoteModal({ open: false, type: '', id: '', name: '', note: '' })}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-[11px] text-slate-500">
+              Tuliskan alasan penolakan agar staf memahami keputusan Finance:
+            </p>
+
+            <textarea
+              rows={3}
+              value={rejectNoteModal.note}
+              onChange={(e) => setRejectNoteModal((prev) => ({ ...prev, note: e.target.value }))}
+              placeholder="Contoh: Jadwal sangat padat / Keterlambatan melebihi batas toleransi."
+              className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs font-medium text-slate-900 focus:outline-none focus:border-rose-500 focus:bg-white"
+              autoFocus
+            />
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setRejectNoteModal({ open: false, type: '', id: '', name: '', note: '' })}
+                className="flex-1 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmRejectNote}
+                className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-black shadow-md shadow-rose-500/20 transition cursor-pointer"
+              >
+                Tolak Pengajuan
+              </button>
+            </div>
           </div>
         </div>
       )}

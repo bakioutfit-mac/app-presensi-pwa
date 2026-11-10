@@ -442,6 +442,11 @@ export default function CashbonModal({ isOpen, onClose, user, onSuccess }) {
                             <span className="text-xs font-black text-slate-900">
                               {formatRupiah(cb.nominal)}
                             </span>
+                            {(cb.original_nominal && Number(cb.original_nominal) !== Number(cb.nominal)) && (
+                              <span className="text-[10px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">
+                                Koreksi dari {formatRupiah(cb.original_nominal)}
+                              </span>
+                            )}
                             <span className="text-[10px] font-bold text-slate-500">
                               · {formatIndonesianDate(cb.date)}
                             </span>
@@ -480,7 +485,9 @@ export default function CashbonModal({ isOpen, onClose, user, onSuccess }) {
                       {/* Info Tambahan Sesuai Status */}
                       {isApproved && (
                         <div className="text-[10px] text-emerald-800 bg-emerald-100/60 p-2 rounded-xl border border-emerald-200">
-                          ✓ Kasbon telah disetujui Finance. Akan dipotong otomatis di slip gaji <strong>{cb.target_period}</strong>.
+                          ✓ Kasbon telah disetujui Finance sebesar <strong>{formatRupiah(cb.nominal)}</strong>
+                          {(cb.original_nominal && Number(cb.original_nominal) !== Number(cb.nominal)) ? ` (dikoreksi dari pengajuan awal ${formatRupiah(cb.original_nominal)})` : ''}.
+                          Akan dipotong otomatis di slip gaji <strong>{cb.target_period}</strong>.
                         </div>
                       )}
 
