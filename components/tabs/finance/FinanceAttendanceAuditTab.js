@@ -25,22 +25,16 @@ import {
 import { supabase } from '@/lib/supabase';
 import { parseLocalDate, formatIndonesianDate, getLocalDateString } from '@/lib/date';
 
-const MONTHS = [
-  'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
-];
-
 const OUTLETS = ['all', 'LazyBloom', 'Deru Ombak', 'Sea Cafe', '3 Pillar'];
 
 export default function FinanceAttendanceAuditTab() {
-  // Preset Periode (Default: Cut-Off 25 Ags 2026 s.d. 25 Sep 2026)
-  const [selectedMonth, setSelectedMonth] = useState('September');
-  const [selectedYear, setSelectedYear] = useState('2026');
-  const [cutoffDay, setCutoffDay] = useState(25);
-
-  // Date Range State
-  const [startDate, setStartDate] = useState('2026-08-25');
-  const [endDate, setEndDate] = useState('2026-09-25');
+  // Date Range State (Default: Awal bulan berjalan s.d. hari ini)
+  const [startDate, setStartDate] = useState(() => {
+    const d = new Date();
+    d.setDate(1);
+    return getLocalDateString(d);
+  });
+  const [endDate, setEndDate] = useState(() => getLocalDateString(new Date()));
 
   // Filters
   const [selectedOutlet, setSelectedOutlet] = useState('all');
@@ -57,27 +51,6 @@ export default function FinanceAttendanceAuditTab() {
   // UI State
   const [expandedEmpId, setExpandedEmpId] = useState(null);
   const [photoModal, setPhotoModal] = useState({ open: false, url: '', title: '' });
-
-  // Update startDate & endDate ketika bulan/tahun/cutoffDay berubah
-  const handleApplyPresetCutoff = (month, year, cutDay) => {
-    const monthIdx = MONTHS.indexOf(month);
-    if (monthIdx === -1) return;
-
-    let prevMonthIdx = monthIdx - 1;
-    let prevYear = Number(year);
-    if (prevMonthIdx < 0) {
-      prevMonthIdx = 11;
-      prevYear -= 1;
-    }
-
-    const startMonthStr = String(prevMonthIdx + 1).padStart(2, '0');
-    const startDayStr = String(cutDay).padStart(2, '0');
-    const endMonthStr = String(monthIdx + 1).padStart(2, '0');
-    const endDayStr = String(cutDay).padStart(2, '0');
-
-    setStartDate(`${prevYear}-${startMonthStr}-${startDayStr}`);
-    setEndDate(`${year}-${endMonthStr}-${endDayStr}`);
-  };
 
   // Fetch data dari Supabase
   const fetchData = async () => {
@@ -107,11 +80,10 @@ export default function FinanceAttendanceAuditTab() {
       if (attErr) console.warn('Supabase fetch attendance error:', attErr);
       setAttendanceRecords(attData || []);
 
-      // 3. Ambil data izin / sakit / cuti yang disetujui dalam rentang tanggal
+      // 3. Ambil data izin / sakit / cuti dalam rentang tanggal (Disetujui, Ditolak, & Menunggu)
       const { data: lvData, error: lvErr } = await supabase
         .from('leaves')
         .select('*')
-        .eq('status', 'Disetujui')
         .lte('start_date', endDate)
         .gte('end_date', startDate);
 
@@ -195,23 +167,49 @@ export default function FinanceAttendanceAuditTab() {
       // Izin staf ini dalam periode
       const empLeaves = leavesRecords.filter((l) => l.employee_id === emp.id);
 
-      // Tanggal-tanggal izin terlambat resmi yang disetujui (dimaafkan / tidak dipotong)
+      // Tanggal-tanggal izin terlambat resmi
       const excusedLateDates = new Set();
+      const rejectedLateDates = new Map();
+      const pendingLateDates = new Map();
+
       let paidLeaveDaysCount = 0;
+      let unapprovedLeaveDaysCount = 0;
+      let pendingLeaveDaysCount = 0;
+
+      // Menyimpan daftar izin non-hadir (sakit, cuti, izin) untuk disisipkan ke dailyLogs
+      const nonAttendanceLeaves = [];
 
       const cutStart = new Date(startDate).getTime();
       const cutEnd = new Date(endDate).getTime();
 
       empLeaves.forEach((lv) => {
         if (lv.leave_type === 'Izin Terlambat') {
-          excusedLateDates.add(lv.start_date);
-        }
-        if (['Sakit', 'Izin', 'Cuti', 'Cuti Tahunan'].includes(lv.leave_type)) {
+          if (lv.status === 'Disetujui') {
+            excusedLateDates.add(lv.start_date);
+          } else if (lv.status === 'Ditolak') {
+            rejectedLateDates.set(lv.start_date, lv);
+          } else {
+            pendingLateDates.set(lv.start_date, lv);
+          }
+        } else {
+          // Sakit, Izin, Cuti, Cuti Tahunan, dll.
           const s = new Date(lv.start_date).getTime();
-          const e = new Date(lv.end_date).getTime();
+          const e = new Date(lv.end_date || lv.start_date).getTime();
           for (let d = s; d <= e; d += 86400000) {
             if (d >= cutStart && d <= cutEnd) {
-              paidLeaveDaysCount++;
+              const dObj = new Date(d);
+              const dateStr = getLocalDateString(dObj);
+              if (lv.status === 'Disetujui') {
+                paidLeaveDaysCount++;
+              } else if (lv.status === 'Ditolak') {
+                unapprovedLeaveDaysCount++;
+              } else {
+                pendingLeaveDaysCount++;
+              }
+              nonAttendanceLeaves.push({
+                dateStr,
+                leave: lv,
+              });
             }
           }
         }
@@ -226,7 +224,9 @@ export default function FinanceAttendanceAuditTab() {
       let totalWorkSeconds = 0;
       let missingCheckoutCount = 0;
 
-      // Detail harian yang di-enrich
+      const attDatesSet = new Set(empAtts.map((a) => a.attendance_date));
+
+      // Detail harian presensi yang di-enrich
       const dailyLogs = empAtts.map((att) => {
         // Cari pengajuan koreksi untuk record presensi ini
         const matchedCorrection = (correctionsList || []).find((c) =>
@@ -247,6 +247,8 @@ export default function FinanceAttendanceAuditTab() {
           att.status.toLowerCase().includes('terlambat');
 
         const isExcused = excusedLateDates.has(att.attendance_date);
+        const rejectedLatePermit = rejectedLateDates.get(att.attendance_date);
+        const pendingLatePermit = pendingLateDates.get(att.attendance_date);
 
         // Menit keterlambatan akurat:
         // 1. Ambil dari kolom late_duration_minutes di DB
@@ -308,14 +310,50 @@ export default function FinanceAttendanceAuditTab() {
 
         return {
           ...att,
+          isLeaveEntry: false,
           isLate,
           isExcused,
+          rejectedLatePermit,
+          pendingLatePermit,
           lateMins,
           isCorrectionApproved,
           isCorrectionPending,
           correctionShift: matchedCorrection?.target_shift || '',
           correctionReason: matchedCorrection?.reason || '',
         };
+      });
+
+      // Sisipkan hari-hari tidak hadir (izin sakit/cuti yang disetujui, ditolak, maupun pending)
+      nonAttendanceLeaves.forEach(({ dateStr, leave }) => {
+        if (!attDatesSet.has(dateStr)) {
+          dailyLogs.push({
+            id: `leave_${leave.id}_${dateStr}`,
+            attendance_date: dateStr,
+            isLeaveEntry: true,
+            leave_type: leave.leave_type,
+            leave_status: leave.status,
+            reason: leave.reason || '',
+            document_url: leave.document_url || null,
+            status: leave.status === 'Disetujui'
+              ? `${leave.leave_type} (Sah)`
+              : leave.status === 'Ditolak'
+              ? `Tidak Hadir - ${leave.leave_type} (Ditolak)`
+              : `Tidak Hadir - ${leave.leave_type} (Menunggu)`,
+            check_in_time: null,
+            check_out_time: null,
+            working_hours_seconds: 0,
+            lateMins: 0,
+            isLate: false,
+            isExcused: leave.status === 'Disetujui',
+          });
+        }
+      });
+
+      // Urutkan dailyLogs berdasarkan tanggal (dari paling awal ke akhir)
+      dailyLogs.sort((a, b) => {
+        const timeA = new Date(a.attendance_date || 0).getTime();
+        const timeB = new Date(b.attendance_date || 0).getTime();
+        return timeA - timeB;
       });
 
       // Format durasi jam kerja
@@ -333,6 +371,8 @@ export default function FinanceAttendanceAuditTab() {
         employee: emp,
         presentDays,
         paidLeaveDaysCount,
+        unapprovedLeaveDaysCount,
+        pendingLeaveDaysCount,
         totalCalculatedDays: presentDays + paidLeaveDaysCount,
         totalLateTimes,
         excusedLateTimes,
@@ -390,7 +430,9 @@ export default function FinanceAttendanceAuditTab() {
       'Outlet',
       'Periode Cut-Off',
       'Hari Hadir',
-      'Hari Izin/Sakit/Cuti',
+      'Izin Sah (Disetujui)',
+      'Izin Ditolak/Alpa',
+      'Izin Menunggu',
       'Total Hari Dihitung',
       'Frekuensi Telat',
       'Telat Ada Izin',
@@ -408,6 +450,8 @@ export default function FinanceAttendanceAuditTab() {
       `${startDate} s.d ${endDate}`,
       `${item.presentDays} Hari`,
       `${item.paidLeaveDaysCount} Hari`,
+      `${item.unapprovedLeaveDaysCount} Hari`,
+      `${item.pendingLeaveDaysCount} Hari`,
       `${item.totalCalculatedDays} Hari`,
       `${item.totalLateTimes}x`,
       `${item.excusedLateTimes}x (Diampuni)`,
@@ -479,78 +523,38 @@ export default function FinanceAttendanceAuditTab() {
           </div>
         </div>
 
-        {/* Filter Controls Bar */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
-          {/* 1. Preset Cut-Off Bulan & Tahun */}
+        {/* Filter Controls Bar (Tanggal Mandiri & Outlet) */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
+          {/* 1. Tanggal Mulai */}
           <div className="space-y-1">
-            <label className="block text-[10px] font-black uppercase text-slate-600 tracking-wider">
-              1. Preset Cut-Off Periode
+            <label className="block text-[10px] font-black uppercase text-slate-600 tracking-wider truncate">
+              Tanggal Mulai
             </label>
-            <div className="grid grid-cols-2 gap-1.5">
-              <select
-                value={selectedMonth}
-                onChange={(e) => {
-                  const m = e.target.value;
-                  setSelectedMonth(m);
-                  handleApplyPresetCutoff(m, selectedYear, cutoffDay);
-                }}
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-2 py-1.5 text-xs text-slate-800 font-bold focus:bg-white focus:outline-hidden cursor-pointer"
-              >
-                {MONTHS.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={selectedYear}
-                onChange={(e) => {
-                  const y = e.target.value;
-                  setSelectedYear(y);
-                  handleApplyPresetCutoff(selectedMonth, y, cutoffDay);
-                }}
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-2 py-1.5 text-xs text-slate-800 font-bold focus:bg-white focus:outline-hidden cursor-pointer"
-              >
-                {['2025', '2026', '2027', '2028'].map((y) => (
-                  <option key={y} value={y}>
-                    {y}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              className="w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs text-slate-900 font-bold focus:bg-white focus:outline-hidden cursor-pointer"
+            />
           </div>
 
-          {/* 2 & 3. Rentang Tanggal Mulai & Selesai (Side-by-Side di HP) */}
-          <div className="grid grid-cols-2 gap-1.5 sm:contents">
-            <div className="space-y-1">
-              <label className="block text-[10px] font-black uppercase text-slate-600 tracking-wider truncate">
-                2. Mulai Cut-Off
-              </label>
-              <input
-                type="date"
-                value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-2 py-1.5 text-xs text-slate-900 font-bold focus:bg-white focus:outline-hidden"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label className="block text-[10px] font-black uppercase text-slate-600 tracking-wider truncate">
-                3. Selesai Cut-Off
-              </label>
-              <input
-                type="date"
-                value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-2 py-1.5 text-xs text-slate-900 font-bold focus:bg-white focus:outline-hidden"
-              />
-            </div>
-          </div>
-
-          {/* 4. Filter Outlet Cabang */}
+          {/* 2. Tanggal Selesai */}
           <div className="space-y-1">
-            <label className="block text-[10px] font-black uppercase text-slate-600 tracking-wider">
-              4. Filter Outlet Cabang
+            <label className="block text-[10px] font-black uppercase text-slate-600 tracking-wider truncate">
+              Tanggal Selesai
+            </label>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              className="w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs text-slate-900 font-bold focus:bg-white focus:outline-hidden cursor-pointer"
+            />
+          </div>
+
+          {/* 3. Filter Outlet Cabang */}
+          <div className="col-span-2 sm:col-span-1 space-y-1">
+            <label className="block text-[10px] font-black uppercase text-slate-600 tracking-wider truncate">
+              Filter Outlet Cabang
             </label>
             <select
               value={selectedOutlet}
@@ -753,9 +757,28 @@ export default function FinanceAttendanceAuditTab() {
                         <span className="text-emerald-900 font-black block leading-tight truncate">
                           {item.presentDays} Hari Hadir
                         </span>
-                        <span className="text-[8px] sm:text-[9px] text-emerald-700 block mt-0.5 truncate">
-                          {item.paidLeaveDaysCount > 0 ? `+${item.paidLeaveDaysCount} Izin Sah` : 'Aktual Presensi'}
-                        </span>
+                        <div className="flex items-center gap-1 flex-wrap mt-0.5">
+                          {item.paidLeaveDaysCount > 0 && (
+                            <span className="text-[8px] sm:text-[9px] text-emerald-700 font-bold">
+                              +{item.paidLeaveDaysCount} Sah
+                            </span>
+                          )}
+                          {item.unapprovedLeaveDaysCount > 0 && (
+                            <span className="text-[8px] sm:text-[9px] text-rose-700 font-bold bg-rose-100/90 px-1 py-0.2 rounded">
+                              {item.unapprovedLeaveDaysCount} Ditolak
+                            </span>
+                          )}
+                          {item.pendingLeaveDaysCount > 0 && (
+                            <span className="text-[8px] sm:text-[9px] text-amber-800 font-bold bg-amber-100/90 px-1 py-0.2 rounded">
+                              {item.pendingLeaveDaysCount} Menunggu
+                            </span>
+                          )}
+                          {item.paidLeaveDaysCount === 0 && item.unapprovedLeaveDaysCount === 0 && item.pendingLeaveDaysCount === 0 && (
+                            <span className="text-[8px] sm:text-[9px] text-emerald-700 truncate">
+                              Aktual Presensi
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       {/* 2. Keterlambatan & Potongan Denda */}
@@ -823,6 +846,58 @@ export default function FinanceAttendanceAuditTab() {
                             <div className="space-y-2 sm:hidden">
                               {item.dailyLogs.map((log) => {
                                 const formattedD = formatIndonesianDate(log.attendance_date);
+
+                                if (log.isLeaveEntry) {
+                                  return (
+                                    <div
+                                      key={log.id}
+                                      className={`p-2.5 rounded-xl border space-y-1.5 ${
+                                        log.leave_status === 'Disetujui'
+                                          ? 'bg-emerald-50/70 border-emerald-200/80'
+                                          : log.leave_status === 'Ditolak'
+                                          ? 'bg-rose-50/70 border-rose-200/80'
+                                          : 'bg-amber-50/70 border-amber-200/80'
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="text-[11px] font-black text-slate-800">
+                                          {formattedD}
+                                        </span>
+                                        <span
+                                          className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                            log.leave_status === 'Disetujui'
+                                              ? 'bg-emerald-100 text-emerald-800'
+                                              : log.leave_status === 'Ditolak'
+                                              ? 'bg-rose-100 text-rose-800'
+                                              : 'bg-amber-100 text-amber-800'
+                                          }`}
+                                        >
+                                          {log.leave_status === 'Disetujui'
+                                            ? `✓ Izin Sah (${log.leave_type})`
+                                            : log.leave_status === 'Ditolak'
+                                            ? `✕ Tidak Hadir (${log.leave_type} Ditolak)`
+                                            : `⏳ Tidak Hadir (${log.leave_type} Menunggu)`}
+                                        </span>
+                                      </div>
+                                      <div className="text-[10px] text-slate-600 flex items-center justify-between gap-2 pt-1 border-t border-slate-200/60">
+                                        <span className="italic truncate text-[9px]">
+                                          Alasan: "{log.reason || '-'}"
+                                        </span>
+                                        {log.document_url && (
+                                          <a
+                                            href={log.document_url}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="text-[#2563EB] hover:underline font-bold text-[9px] shrink-0"
+                                          >
+                                            Surat Dokter/Bukti
+                                          </a>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                }
+
                                 const inTime = log.check_in_time
                                   ? new Date(log.check_in_time).toLocaleTimeString('id-ID', {
                                       hour: '2-digit',
@@ -918,7 +993,7 @@ export default function FinanceAttendanceAuditTab() {
                                         <span className="font-mono text-slate-700 font-bold">
                                           {workDur}
                                         </span>
-                                        {/* Keterlambatan & Status Koreksi */}
+                                        {/* Keterlambatan & Status Koreksi / Izin */}
                                         <div className="mt-0.5">
                                           {log.isCorrectionApproved ? (
                                             <div className="space-y-0.5">
@@ -939,9 +1014,28 @@ export default function FinanceAttendanceAuditTab() {
                                               </span>
                                             </div>
                                           ) : log.isLate ? (
-                                            <span className="text-rose-600 font-bold text-[9px] block">
-                                              +{log.lateMins}m {log.isExcused ? '(Izin Sah)' : ''}
-                                            </span>
+                                            <div className="space-y-0.5">
+                                              <span className="text-rose-600 font-bold text-[9px] block">
+                                                +{log.lateMins}m
+                                              </span>
+                                              {log.isExcused ? (
+                                                <span className="inline-block text-[8px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 rounded-md">
+                                                  ✓ Izin Telat Disetujui
+                                                </span>
+                                              ) : log.rejectedLatePermit ? (
+                                                <span className="inline-block text-[8px] font-bold text-rose-800 bg-rose-50 border border-rose-200 px-1.5 py-0.2 rounded-md">
+                                                  ✕ Izin Telat Ditolak {log.rejectedLatePermit.reason ? `("${log.rejectedLatePermit.reason}")` : ''}
+                                                </span>
+                                              ) : log.pendingLatePermit ? (
+                                                <span className="inline-block text-[8px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded-md">
+                                                  ⏳ Izin Telat Menunggu
+                                                </span>
+                                              ) : (
+                                                <span className="text-[8px] text-slate-400 block font-normal">
+                                                  (Tanpa Izin)
+                                                </span>
+                                              )}
+                                            </div>
                                           ) : (
                                             <span className="text-emerald-600 font-medium text-[9px] block">
                                               Tepat Waktu
@@ -972,6 +1066,73 @@ export default function FinanceAttendanceAuditTab() {
                                 <tbody className="divide-y divide-slate-100">
                                   {item.dailyLogs.map((log) => {
                                     const formattedD = formatIndonesianDate(log.attendance_date);
+
+                                    if (log.isLeaveEntry) {
+                                      return (
+                                        <tr
+                                          key={log.id}
+                                          className={
+                                            log.leave_status === 'Disetujui'
+                                              ? 'bg-emerald-50/40 hover:bg-emerald-50/70'
+                                              : log.leave_status === 'Ditolak'
+                                              ? 'bg-rose-50/40 hover:bg-rose-50/70'
+                                              : 'bg-amber-50/40 hover:bg-amber-50/70'
+                                          }
+                                        >
+                                          <td className="py-2 px-2.5 font-bold text-slate-800">
+                                            {formattedD}
+                                          </td>
+                                          <td className="py-2 px-2 font-mono text-slate-400 text-center">-</td>
+                                          <td className="py-2 px-2 font-mono text-slate-400 text-center">-</td>
+                                          <td className="py-2 px-2 text-slate-400 text-center">-</td>
+                                          <td className="py-2 px-2 font-mono text-slate-400 text-center">-</td>
+                                          <td className="py-2 px-2">
+                                            <div className="space-y-0.5">
+                                              <span
+                                                className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                                  log.leave_status === 'Disetujui'
+                                                    ? 'bg-emerald-100 text-emerald-800'
+                                                    : log.leave_status === 'Ditolak'
+                                                    ? 'bg-rose-100 text-rose-800'
+                                                    : 'bg-amber-100 text-amber-800'
+                                                }`}
+                                              >
+                                                {log.leave_status === 'Disetujui'
+                                                  ? `✓ Izin Sah (${log.leave_type})`
+                                                  : log.leave_status === 'Ditolak'
+                                                  ? `✕ Tidak Hadir (${log.leave_type} Ditolak)`
+                                                  : `⏳ Tidak Hadir (${log.leave_type} Menunggu)`}
+                                              </span>
+                                              {log.reason && (
+                                                <span
+                                                  className="text-[8px] text-slate-500 italic block truncate max-w-[200px]"
+                                                  title={log.reason}
+                                                >
+                                                  "{log.reason}"
+                                                </span>
+                                              )}
+                                            </div>
+                                          </td>
+                                          <td className="py-2 px-2 text-center">
+                                            {log.document_url ? (
+                                              <a
+                                                href={log.document_url}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="text-[#2563EB] hover:underline font-bold text-[9px] inline-flex items-center gap-1"
+                                                title="Lihat Surat/Dokumen"
+                                              >
+                                                <FileText className="w-3 h-3" />
+                                                <span>Surat</span>
+                                              </a>
+                                            ) : (
+                                              <span className="text-slate-300">-</span>
+                                            )}
+                                          </td>
+                                        </tr>
+                                      );
+                                    }
+
                                     const inTime = log.check_in_time
                                       ? new Date(log.check_in_time).toLocaleTimeString('id-ID', {
                                           hour: '2-digit',
@@ -1046,14 +1207,48 @@ export default function FinanceAttendanceAuditTab() {
                                               )}
                                             </div>
                                           ) : log.isLate ? (
-                                            <span className="text-rose-600 font-bold">
-                                              +{log.lateMins} Menit{' '}
-                                              {log.isExcused && (
-                                                <span className="text-blue-600 font-normal">
-                                                  (Izin Sah)
+                                            <div className="space-y-0.5">
+                                              <span className="text-rose-600 font-bold block">
+                                                +{log.lateMins} Menit
+                                              </span>
+                                              {log.isExcused ? (
+                                                <span className="inline-flex items-center gap-1 text-[8px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded-md">
+                                                  ✓ Izin Telat Disetujui
+                                                </span>
+                                              ) : log.rejectedLatePermit ? (
+                                                <div className="space-y-0.5">
+                                                  <span className="inline-flex items-center gap-1 text-[8px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded-md">
+                                                    ✕ Izin Telat Ditolak
+                                                  </span>
+                                                  {log.rejectedLatePermit.reason && (
+                                                    <span
+                                                      className="text-[8px] text-slate-400 italic block truncate max-w-[160px]"
+                                                      title={log.rejectedLatePermit.reason}
+                                                    >
+                                                      "{log.rejectedLatePermit.reason}"
+                                                    </span>
+                                                  )}
+                                                </div>
+                                              ) : log.pendingLatePermit ? (
+                                                <div className="space-y-0.5">
+                                                  <span className="inline-flex items-center gap-1 text-[8px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded-md">
+                                                    ⏳ Izin Telat Menunggu
+                                                  </span>
+                                                  {log.pendingLatePermit.reason && (
+                                                    <span
+                                                      className="text-[8px] text-amber-600 font-medium block truncate max-w-[160px]"
+                                                      title={log.pendingLatePermit.reason}
+                                                    >
+                                                      "{log.pendingLatePermit.reason}"
+                                                    </span>
+                                                  )}
+                                                </div>
+                                              ) : (
+                                                <span className="text-[8px] text-slate-400 block font-normal">
+                                                  Tanpa Izin
                                                 </span>
                                               )}
-                                            </span>
+                                            </div>
                                           ) : (
                                             <span className="text-emerald-600 font-medium">Tepat Waktu</span>
                                           )}
