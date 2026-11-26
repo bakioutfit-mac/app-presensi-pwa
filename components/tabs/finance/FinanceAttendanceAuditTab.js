@@ -21,6 +21,7 @@ import {
   X,
   Eye,
   Camera,
+  Zap,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { parseLocalDate, formatIndonesianDate, getLocalDateString } from '@/lib/date';
@@ -47,6 +48,7 @@ export default function FinanceAttendanceAuditTab() {
   const [attendanceRecords, setAttendanceRecords] = useState([]);
   const [leavesRecords, setLeavesRecords] = useState([]);
   const [correctionsList, setCorrectionsList] = useState([]);
+  const [overtimeRecords, setOvertimeRecords] = useState([]);
 
   // UI State
   const [expandedEmpId, setExpandedEmpId] = useState(null);
@@ -132,6 +134,66 @@ export default function FinanceAttendanceAuditTab() {
         } catch (e) {}
       }
       setCorrectionsList(allCorrections);
+
+      // 5. Ambil data pengajuan lembur (overtimes) dalam rentang tanggal
+      let allOvertimes = [];
+      try {
+        const { data: otData, error: otErr } = await supabase
+          .from('overtimes')
+          .select('*')
+          .lte('date', endDate)
+          .gte('date', startDate);
+        if (!otErr && otData && Array.isArray(otData)) {
+          allOvertimes = [...otData];
+        }
+      } catch (e) {
+        console.warn('Fetch overtimes table error:', e);
+      }
+
+      // Sinkronisasi dari admin_settings (role: 'overtime_requests')
+      try {
+        const { data: settingRow } = await supabase
+          .from('admin_settings')
+          .select('description')
+          .eq('role', 'overtime_requests')
+          .maybeSingle();
+
+        if (settingRow?.description) {
+          const parsed = JSON.parse(settingRow.description);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            const existingIds = new Set(allOvertimes.map((r) => r.id));
+            parsed.forEach((item) => {
+              if (!existingIds.has(item.id)) {
+                const itemDate = item.date ? item.date.split('T')[0] : '';
+                if (itemDate >= startDate && itemDate <= endDate) {
+                  allOvertimes.push({ ...item, date: itemDate });
+                  existingIds.add(item.id);
+                }
+              }
+            });
+          }
+        }
+      } catch (e) {}
+
+      // Fallback localStorage
+      if (typeof window !== 'undefined') {
+        try {
+          const local = JSON.parse(localStorage.getItem('pwa_overtime_requests') || '[]');
+          if (Array.isArray(local) && local.length > 0) {
+            const existingIds = new Set(allOvertimes.map((r) => r.id));
+            local.forEach((item) => {
+              if (!existingIds.has(item.id)) {
+                const itemDate = item.date ? item.date.split('T')[0] : '';
+                if (itemDate >= startDate && itemDate <= endDate) {
+                  allOvertimes.push({ ...item, date: itemDate });
+                  existingIds.add(item.id);
+                }
+              }
+            });
+          }
+        } catch (e) {}
+      }
+      setOvertimeRecords(allOvertimes);
     } catch (err) {
       console.error('Audit attendance fetch error:', err);
     } finally {
@@ -224,6 +286,41 @@ export default function FinanceAttendanceAuditTab() {
       let totalWorkSeconds = 0;
       let missingCheckoutCount = 0;
 
+      // Ambil pengajuan lembur staf ini dalam periode
+      const empOvertimes = (overtimeRecords || []).filter((ot) => {
+        const matchId = ot.employee_id && ot.employee_id === emp.id;
+        const matchName = ot.employee_name && emp.full_name && ot.employee_name.toLowerCase().trim() === emp.full_name.toLowerCase().trim();
+        return matchId || matchName;
+      });
+
+      const approvedOvertimesByDate = new Map();
+      let approvedOtHours = 0;
+      let approvedOtNominal = 0;
+
+      empOvertimes.forEach((ot) => {
+        const isApproved =
+          (ot.status || '').toLowerCase().includes('setuju') ||
+          ot.status === 'approved';
+
+        if (isApproved) {
+          const hours = Number(ot.hours || 0);
+          const nominal = ot.nominal != null && Number(ot.nominal) > 0 ? Number(ot.nominal) : hours * 10000;
+          approvedOtHours += hours;
+          approvedOtNominal += nominal;
+
+          const otDate = ot.date ? ot.date.split('T')[0] : null;
+          if (otDate) {
+            const existing = approvedOvertimesByDate.get(otDate) || { hours: 0, nominal: 0, reason: ot.reason || '' };
+            approvedOvertimesByDate.set(otDate, {
+              hours: existing.hours + hours,
+              nominal: existing.nominal + nominal,
+              reason: ot.reason || existing.reason,
+              id: ot.id,
+            });
+          }
+        }
+      });
+
       const attDatesSet = new Set(empAtts.map((a) => a.attendance_date));
 
       // Detail harian presensi yang di-enrich
@@ -249,6 +346,7 @@ export default function FinanceAttendanceAuditTab() {
         const isExcused = excusedLateDates.has(att.attendance_date);
         const rejectedLatePermit = rejectedLateDates.get(att.attendance_date);
         const pendingLatePermit = pendingLateDates.get(att.attendance_date);
+        const approvedOt = approvedOvertimesByDate.get(att.attendance_date) || null;
 
         // Menit keterlambatan akurat:
         // 1. Ambil dari kolom late_duration_minutes di DB
@@ -315,6 +413,7 @@ export default function FinanceAttendanceAuditTab() {
           isExcused,
           rejectedLatePermit,
           pendingLatePermit,
+          approvedOvertime: approvedOt,
           lateMins,
           isCorrectionApproved,
           isCorrectionPending,
@@ -345,6 +444,26 @@ export default function FinanceAttendanceAuditTab() {
             lateMins: 0,
             isLate: false,
             isExcused: leave.status === 'Disetujui',
+            approvedOvertime: approvedOvertimesByDate.get(dateStr) || null,
+          });
+        }
+      });
+
+      // Sisipkan hari lembur yang di-acc jika staf tidak ada tap hadir di tanggal tersebut
+      approvedOvertimesByDate.forEach((otInfo, otDate) => {
+        if (!attDatesSet.has(otDate) && !nonAttendanceLeaves.some((l) => l.dateStr === otDate)) {
+          dailyLogs.push({
+            id: `ot_${otInfo.id || otDate}`,
+            attendance_date: otDate,
+            isLeaveEntry: false,
+            isOvertimeOnlyEntry: true,
+            status: 'Lembur Hari Libur',
+            check_in_time: null,
+            check_out_time: null,
+            working_hours_seconds: otInfo.hours * 3600,
+            lateMins: 0,
+            isLate: false,
+            approvedOvertime: otInfo,
           });
         }
       });
@@ -386,12 +505,14 @@ export default function FinanceAttendanceAuditTab() {
         totalWorkDisplay: `${totalWorkHours} Jam ${totalWorkRemainMins} Menit`,
         missingCheckoutCount,
         penaltyDeduction,
+        approvedOtHours,
+        approvedOtNominal,
         dailyLogs,
       });
     }
 
     return report;
-  }, [employees, attendanceRecords, leavesRecords, correctionsList, selectedOutlet, searchQuery, startDate, endDate]);
+  }, [employees, attendanceRecords, leavesRecords, correctionsList, overtimeRecords, selectedOutlet, searchQuery, startDate, endDate]);
 
   // Statistik Ringkasan Atas
   const summaryStats = useMemo(() => {
@@ -399,12 +520,16 @@ export default function FinanceAttendanceAuditTab() {
     let totalLate = 0;
     let totalSeconds = 0;
     let totalPenalty = 0;
+    let totalOtHours = 0;
+    let totalOtNominal = 0;
 
     auditReport.forEach((item) => {
       totalPresent += item.presentDays;
       totalLate += item.totalLateTimes;
       totalSeconds += item.totalWorkSeconds;
       totalPenalty += item.penaltyDeduction;
+      totalOtHours += (item.approvedOtHours || 0);
+      totalOtNominal += (item.approvedOtNominal || 0);
     });
 
     const hours = Math.floor(totalSeconds / 3600);
@@ -414,6 +539,8 @@ export default function FinanceAttendanceAuditTab() {
       totalLate,
       totalWorkHours: hours,
       totalPenalty,
+      totalOtHours,
+      totalOtNominal,
     };
   }, [auditReport]);
 
@@ -440,6 +567,8 @@ export default function FinanceAttendanceAuditTab() {
       'Durasi Telat',
       'Denda Potongan (Rp)',
       'Total Jam Kerja',
+      'Jam Lembur ACC',
+      'Uang Lembur (Rp)',
       'Lupa Check-out',
     ];
 
@@ -459,6 +588,8 @@ export default function FinanceAttendanceAuditTab() {
       item.lateDurationDisplay,
       item.penaltyDeduction,
       item.totalWorkDisplay,
+      `${item.approvedOtHours || 0} Jam`,
+      item.approvedOtNominal || 0,
       item.missingCheckoutCount > 0 ? `${item.missingCheckoutCount}x` : '0',
     ]);
 
@@ -603,7 +734,7 @@ export default function FinanceAttendanceAuditTab() {
       </div>
 
       {/* ================= STATS SUMMARY CARDS ================= */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-2.5">
         <div className="bg-white p-3 sm:p-3.5 rounded-2xl border border-slate-200/80 shadow-xs flex items-center justify-between">
           <div className="min-w-0">
             <span className="text-[9px] sm:text-[10px] text-slate-400 font-black uppercase tracking-wider block truncate">
@@ -657,6 +788,20 @@ export default function FinanceAttendanceAuditTab() {
           </div>
           <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0 ml-2">
             <UserCheck className="w-4 h-4" />
+          </div>
+        </div>
+
+        <div className="bg-white p-3 sm:p-3.5 rounded-2xl border border-amber-200/90 shadow-xs flex items-center justify-between col-span-2 sm:col-span-1">
+          <div className="min-w-0">
+            <span className="text-[9px] sm:text-[10px] text-amber-600 font-black uppercase tracking-wider block truncate">
+              Lembur ACC ({summaryStats.totalOtHours} Jam)
+            </span>
+            <span className="text-base sm:text-lg font-black text-amber-600 mt-0.5 block truncate">
+              Rp {summaryStats.totalOtNominal.toLocaleString('id-ID')}
+            </span>
+          </div>
+          <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0 ml-2">
+            <Zap className="w-4 h-4" />
           </div>
         </div>
       </div>
@@ -804,18 +949,26 @@ export default function FinanceAttendanceAuditTab() {
                         </span>
                       </div>
 
-                      {/* 3. Durasi Kerja Akumulasi */}
+                      {/* 3. Durasi Kerja Akumulasi & Lembur */}
                       <div className="bg-indigo-50/80 border border-indigo-200/80 p-2 sm:p-2.5 rounded-xl">
                         <span className="text-indigo-900 font-black block leading-tight truncate">
                           {item.totalWorkDisplay.replace(' Menit', 'm').replace(' Jam', 'j')}
                         </span>
-                        <span className="text-[8px] sm:text-[9px] text-indigo-700 block mt-0.5 truncate">
-                          {item.missingCheckoutCount > 0 ? (
-                            <span className="text-amber-700 font-bold">⚠️ {item.missingCheckoutCount}x No Out</span>
-                          ) : (
-                            'Total Jam Kerja'
+                        <div className="flex flex-col gap-0.5 mt-0.5">
+                          <span className="text-[8px] sm:text-[9px] text-indigo-700 block truncate">
+                            {item.missingCheckoutCount > 0 ? (
+                              <span className="text-amber-700 font-bold">⚠️ {item.missingCheckoutCount}x No Out</span>
+                            ) : (
+                              'Total Jam Kerja'
+                            )}
+                          </span>
+                          {item.approvedOtHours > 0 && (
+                            <span className="inline-flex items-center gap-1 text-[8px] sm:text-[9px] font-bold text-amber-800 bg-amber-100/90 px-1 py-0.2 rounded w-fit">
+                              <Zap className="w-2.5 h-2.5 text-amber-600 shrink-0" />
+                              Lembur: {item.approvedOtHours}j (Rp {item.approvedOtNominal.toLocaleString('id-ID')})
+                            </span>
                           )}
-                        </span>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -931,7 +1084,9 @@ export default function FinanceAttendanceAuditTab() {
                                       <div className="flex items-center gap-1.5">
                                         <span
                                           className={`px-1.5 py-0.2 rounded text-[9px] font-bold ${
-                                            log.isLate
+                                            log.isOvertimeOnlyEntry
+                                              ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                              : log.isLate
                                               ? 'bg-rose-100 text-rose-800'
                                               : 'bg-emerald-100 text-emerald-800'
                                           }`}
@@ -981,10 +1136,17 @@ export default function FinanceAttendanceAuditTab() {
                                       <div>
                                         <span className="text-slate-400 block text-[9px]">Jam Absen:</span>
                                         <span className="font-mono text-slate-800 font-bold">
-                                          {inTime} &rarr; {outTime === '-' && inTime !== '-' ? (
-                                            <span className="text-amber-600">Belum Out</span>
+                                          {log.isOvertimeOnlyEntry ? (
+                                            <span className="text-slate-500 font-sans text-[10px]">Lembur Di-ACC</span>
                                           ) : (
-                                            outTime
+                                            <>
+                                              {inTime} &rarr;{' '}
+                                              {outTime === '-' && inTime !== '-' ? (
+                                                <span className="text-amber-600">Belum Out</span>
+                                              ) : (
+                                                outTime
+                                              )}
+                                            </>
                                           )}
                                         </span>
                                       </div>
@@ -993,9 +1155,18 @@ export default function FinanceAttendanceAuditTab() {
                                         <span className="font-mono text-slate-700 font-bold">
                                           {workDur}
                                         </span>
+                                        {/* Badge jika lembur di-ACC */}
+                                        {log.approvedOvertime && (
+                                          <div className="mt-1 flex justify-end">
+                                            <span className="inline-flex items-center gap-1 text-[8px] font-black text-amber-900 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded shadow-2xs">
+                                              <Zap className="w-2.5 h-2.5 text-amber-600 shrink-0" />
+                                              Lembur ACC: {log.approvedOvertime.hours} Jam (+Rp {log.approvedOvertime.nominal.toLocaleString('id-ID')})
+                                            </span>
+                                          </div>
+                                        )}
                                         {/* Keterlambatan & Status Koreksi / Izin */}
                                         <div className="mt-0.5">
-                                          {log.isCorrectionApproved ? (
+                                          {log.isOvertimeOnlyEntry ? null : log.isCorrectionApproved ? (
                                             <div className="space-y-0.5">
                                               <span className="text-emerald-600 font-bold text-[9px] block">
                                                 Tepat Waktu
@@ -1160,10 +1331,12 @@ export default function FinanceAttendanceAuditTab() {
                                           {formattedD}
                                         </td>
                                         <td className="py-2 px-2 font-mono text-slate-700">
-                                          {inTime}
+                                          {log.isOvertimeOnlyEntry ? '-' : inTime}
                                         </td>
                                         <td className="py-2 px-2 font-mono text-slate-700">
-                                          {outTime === '-' && inTime !== '-' ? (
+                                          {log.isOvertimeOnlyEntry ? (
+                                            '-'
+                                          ) : outTime === '-' && inTime !== '-' ? (
                                             <span className="text-amber-600 font-bold">
                                               Belum Check-Out
                                             </span>
@@ -1172,7 +1345,9 @@ export default function FinanceAttendanceAuditTab() {
                                           )}
                                         </td>
                                         <td className="py-2 px-2">
-                                          {log.isCorrectionApproved ? (
+                                          {log.isOvertimeOnlyEntry ? (
+                                            <span className="text-slate-400 text-[10px]">-</span>
+                                          ) : log.isCorrectionApproved ? (
                                             <div className="space-y-0.5">
                                               <span className="text-emerald-600 font-bold block">
                                                 Tepat Waktu
@@ -1253,13 +1428,23 @@ export default function FinanceAttendanceAuditTab() {
                                             <span className="text-emerald-600 font-medium">Tepat Waktu</span>
                                           )}
                                         </td>
-                                        <td className="py-2 px-2 font-mono text-slate-600">
-                                          {workDur}
+                                        <td className="py-2 px-2">
+                                          <span className="font-mono text-slate-700 font-bold block">
+                                            {workDur}
+                                          </span>
+                                          {log.approvedOvertime && (
+                                            <span className="inline-flex items-center gap-1 text-[8px] font-black text-amber-900 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded shadow-2xs mt-0.5 whitespace-nowrap">
+                                              <Zap className="w-2.5 h-2.5 text-amber-600 shrink-0" />
+                                              Lembur ACC: {log.approvedOvertime.hours} Jam (+Rp {log.approvedOvertime.nominal.toLocaleString('id-ID')})
+                                            </span>
+                                          )}
                                         </td>
                                         <td className="py-2 px-2">
                                           <span
                                             className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
-                                              log.isLate
+                                              log.isOvertimeOnlyEntry
+                                                ? 'bg-amber-100 text-amber-900 border border-amber-200'
+                                                : log.isLate
                                                 ? 'bg-rose-100 text-rose-800'
                                                 : 'bg-emerald-100 text-emerald-800'
                                             }`}
