@@ -1045,6 +1045,7 @@ export function AuthProvider({ children }) {
           const spouseAllowance = Number(detail.spouse_allowance ?? 0);
           const positionAllowance = Number(detail.position_allowance ?? 0);
           const mealAllowance = Number(detail.meal_allowance ?? slip.attendance_allowance ?? 0);
+          const disciplineAllowance = Number(detail.discipline_allowance ?? 0);
 
           const newTotalIncome =
             (Number(slip.basic_salary) || 0) +
@@ -1052,6 +1053,7 @@ export function AuthProvider({ children }) {
             spouseAllowance +
             positionAllowance +
             mealAllowance +
+            disciplineAllowance +
             plusDay +
             totalOvertime;
 

@@ -63,9 +63,14 @@ export default function AdminLeaderDashboard({ onBack }) {
 
   // Mode Leader: Staf & penugasan shift dikunci khusus outlet Leader (default LazyBloom)
   const leaderBranch = (user?.branch && user?.branch !== '3 Pillar') ? user.branch : 'LazyBloom';
-  const isLeaderBranchMatch = (branch) => {
+  const isLeaderBranchMatch = (branch, staffId = null) => {
+    if (staffId && user?.id && staffId === user.id) return true;
     if (!branch) return false;
-    return branch.trim().toLowerCase() === leaderBranch.trim().toLowerCase();
+    const b = branch.trim().toLowerCase();
+    const lb = leaderBranch.trim().toLowerCase();
+    if (b === lb) return true;
+    if (staffId && user?.id && staffId === user.id) return true;
+    return false;
   };
 
   const [adminTab, setAdminTab] = useState('assignment'); // 'assignment', 'addStaff', 'corrections'
@@ -148,7 +153,7 @@ export default function AdminLeaderDashboard({ onBack }) {
         s.status !== 'inactive' &&
         s.status !== 'nonaktif' &&
         s.is_active !== false &&
-        isLeaderBranchMatch(s.branch)
+        isLeaderBranchMatch(s.branch, s.id)
     );
     const shiftsOnDate = allShifts.filter((s) => s.shift_date === dateStr);
 
@@ -226,28 +231,45 @@ export default function AdminLeaderDashboard({ onBack }) {
         const { data: emps } = await supabase
           .from('employees')
           .select('*')
-          .eq('role', 'staff')
           .order('full_name', { ascending: true });
         if (emps && emps.length > 0) {
-          // Hanya muat staf yang sesuai cabang outlet leader
-          const branchEmps = emps.filter((e) => isLeaderBranchMatch(e.branch));
+          // Muat seluruh staf dan leader yang bertugas di cabang outlet leader (kecuali akun owner/finance)
+          const branchEmps = emps.filter((e) => {
+            const role = (e.role || '').toLowerCase();
+            const position = (e.position || '').toLowerCase();
+            if (
+              role.includes('owner') ||
+              role.includes('finance') ||
+              position.includes('owner') ||
+              position.includes('finance')
+            ) {
+              return false;
+            }
+            return isLeaderBranchMatch(e.branch, e.id);
+          });
           setStaffList(
-            branchEmps.map((e, idx) => ({
-              id: e.id,
-              employee_id: e.employee_id,
-              name: e.full_name,
-              full_name: e.full_name,
-              role: e.position || 'Staff',
-              position: e.position || 'Staff',
-              branch: e.branch || leaderBranch,
-              phone: e.phone,
-              status: e.status || (e.is_active === false ? 'inactive' : 'active'),
-              is_active: e.is_active !== false && e.status !== 'inactive' && e.status !== 'nonaktif',
-              birth_date: e.birth_date,
-              address: e.address,
-              created_at: e.created_at,
-              selected: idx === 0,
-            }))
+            branchEmps.map((e, idx) => {
+              const isLeaderRole =
+                (e.role || '').toLowerCase().includes('leader') ||
+                (e.position || '').toLowerCase().includes('leader');
+              return {
+                id: e.id,
+                employee_id: e.employee_id,
+                name: e.full_name,
+                full_name: e.full_name,
+                role: e.position || (isLeaderRole ? 'Leader' : 'Staff'),
+                position: e.position || (isLeaderRole ? 'Leader' : 'Staff'),
+                isLeader: isLeaderRole,
+                branch: (e.id === user?.id && e.branch === '3 Pillar') ? leaderBranch : (e.branch || leaderBranch),
+                phone: e.phone,
+                status: e.status || (e.is_active === false ? 'inactive' : 'active'),
+                is_active: e.is_active !== false && e.status !== 'inactive' && e.status !== 'nonaktif',
+                birth_date: e.birth_date,
+                address: e.address,
+                created_at: e.created_at,
+                selected: idx === 0,
+              };
+            })
           );
         }
 
@@ -257,7 +279,7 @@ export default function AdminLeaderDashboard({ onBack }) {
       }
     }
     loadData();
-  }, [leaderBranch]);
+  }, [leaderBranch, user?.id]);
 
   const handleConfirmToggleStatus = async () => {
     if (!confirmModalStaff) return;
@@ -701,7 +723,7 @@ export default function AdminLeaderDashboard({ onBack }) {
                               s.status !== 'inactive' &&
                               s.status !== 'nonaktif' &&
                               s.is_active !== false &&
-                              isLeaderBranchMatch(s.branch) &&
+                              isLeaderBranchMatch(s.branch, s.id) &&
                               (!shiftStaffSearch || s.name.toLowerCase().includes(shiftStaffSearch.toLowerCase()))
                           )
                           .map((s) => s.id);
@@ -755,7 +777,7 @@ export default function AdminLeaderDashboard({ onBack }) {
                         s.status !== 'inactive' &&
                         s.status !== 'nonaktif' &&
                         s.is_active !== false &&
-                        isLeaderBranchMatch(s.branch) &&
+                        isLeaderBranchMatch(s.branch, s.id) &&
                         (!shiftStaffSearch || s.name.toLowerCase().includes(shiftStaffSearch.toLowerCase()))
                     )
                     .map((staff) => (
@@ -779,8 +801,13 @@ export default function AdminLeaderDashboard({ onBack }) {
                             {staff.selected && <Check className="w-3.5 h-3.5" />}
                           </div>
                           <div>
-                            <div className="font-extrabold text-xs text-slate-900">
-                              {staff.name}
+                            <div className="font-extrabold text-xs text-slate-900 flex items-center gap-1.5">
+                              <span>{staff.name}</span>
+                              {staff.isLeader && (
+                                <span className="text-[9px] font-black px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-300">
+                                  Leader
+                                </span>
+                              )}
                             </div>
                             <div className="text-[10px] text-slate-500">{staff.role}</div>
                           </div>
@@ -802,7 +829,7 @@ export default function AdminLeaderDashboard({ onBack }) {
 
                   {staffList.filter(
                     (s) =>
-                      isLeaderBranchMatch(s.branch) &&
+                      isLeaderBranchMatch(s.branch, s.id) &&
                       (!shiftStaffSearch || s.name.toLowerCase().includes(shiftStaffSearch.toLowerCase()))
                   ).length === 0 && (
                     <div className="text-center py-8 text-slate-400 text-xs border border-dashed border-slate-200 rounded-xl bg-slate-50">
@@ -1252,7 +1279,7 @@ export default function AdminLeaderDashboard({ onBack }) {
       {adminTab === 'addStaff' && (() => {
         // Filter staf khusus outlet leader
         const outletFilteredStaff = staffList.filter((s) => {
-          return isLeaderBranchMatch(s.branch);
+          return isLeaderBranchMatch(s.branch, s.id);
         });
 
         // Filter pencarian dan status bekerja

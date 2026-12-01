@@ -83,6 +83,7 @@ export default function PayslipTab() {
             spouse_allowance: detail.spouse_allowance ?? 0,
             position_allowance: detail.position_allowance ?? 0,
             meal_allowance: detail.meal_allowance ?? p.attendance_allowance ?? 0,
+            discipline_allowance: detail.discipline_allowance ?? 0,
             overtime_pay: detail.overtime_pay ?? p.overtime_pay ?? 0,
             plus_day_count: detail.plus_day_count ?? p.plus_day_count ?? 0,
             plus_day_pay: detail.plus_day_pay ?? p.plus_day_pay ?? 0,

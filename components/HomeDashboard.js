@@ -595,7 +595,7 @@ export default function HomeDashboard() {
           </div>
 
           {/* Opsi A: Dropdown Pilih Shift Hari Ini (Khusus sebelum presensi masuk & staf shift toko) */}
-          {!todayAttendance?.check_in_time && !isNonShiftStaff && (
+          {!todayAttendance?.check_in_time && (!isNonShiftStaff || !!todayShiftInfo?.start_time) && (
             <div className="bg-slate-50/90 border border-slate-200/90 rounded-2xl p-2.5 space-y-1.5 text-left">
               <div className="flex items-center justify-between px-0.5">
                 <span className="text-[10px] font-bold text-slate-600 flex items-center gap-1.5">
