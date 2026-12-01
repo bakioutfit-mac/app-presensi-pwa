@@ -103,10 +103,10 @@ export default function ImportSalaryCSVModal({
             <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
             <div className="space-y-0.5">
               <p>
-                <strong>Aturan Hari Hadir:</strong> Jika staf hadir &lt; 26 hari, Gaji Pokok otomatis dihitung proporsional <code className="font-mono bg-blue-100 px-1 rounded text-[10px]">(Gaji Penuh / 26 × Hari Hadir)</code>.
+                <strong>Aturan Gaji Pokok &amp; Hari Hadir:</strong> Jika kolom <em>Gaji Pokok Diterima</em> diisi, nilai tersebut dipakai langsung. Jika dikosongkan dan hadir &ne; 26 hari, Gaji Pokok otomatis dihitung <code className="font-mono bg-blue-100 px-1 rounded text-[10px]">(Gaji Pokok Penuh / 26 × Hari Hadir)</code>.
               </p>
               <p className="text-blue-700">
-                <strong>Pembaruan Otomatis:</strong> Staf yang sudah memiliki slip gaji di periode yang sama akan otomatis ditimpa/diperbarui dengan data baru dari spreadsheet ini.
+                <strong>Pembaruan Otomatis:</strong> Staf yang sudah memiliki slip gaji di periode yang sama akan otomatis diperbarui dengan data baru dari spreadsheet ini.
               </p>
             </div>
           </div>
@@ -180,8 +180,12 @@ export default function ImportSalaryCSVModal({
 
                         {/* Hari Hadir */}
                         <td className="py-2 px-3 text-center whitespace-nowrap">
-                          {row.attended_days !== undefined && Number(row.attended_days) < 26 ? (
-                            <span className="inline-block text-[10px] font-extrabold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                          {row.attended_days !== undefined && Number(row.attended_days) !== 26 ? (
+                            <span className={`inline-block text-[10px] font-extrabold px-1.5 py-0.5 rounded border ${
+                              Number(row.attended_days) > 26
+                                ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                                : 'text-amber-700 bg-amber-50 border-amber-200'
+                            }`}>
                               {row.attended_days} / 26 Hari
                             </span>
                           ) : (
@@ -196,7 +200,7 @@ export default function ImportSalaryCSVModal({
                           <div className="font-extrabold text-slate-800">
                             {formatRupiah(row.basic_salary)}
                           </div>
-                          {row.attended_days !== undefined && Number(row.attended_days) < 26 && (
+                          {row.attended_days !== undefined && Number(row.attended_days) !== 26 && (
                             <span className="text-[9px] text-slate-400 block line-through">
                               Penuh: {formatRupiah(row.master_basic_salary)}
                             </span>

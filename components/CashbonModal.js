@@ -100,6 +100,20 @@ export default function CashbonModal({ isOpen, onClose, user, onSuccess }) {
       setErrorMsg('');
       setSuccessMsg('');
     }
+
+    const handleCashbonUpdate = () => {
+      if (isOpen && user) {
+        fetchMyCashbons();
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pwa_cashbons_updated', handleCashbonUpdate);
+    }
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pwa_cashbons_updated', handleCashbonUpdate);
+      }
+    };
   }, [isOpen, user]);
 
   const handleSubmit = async (e) => {
@@ -414,22 +428,24 @@ export default function CashbonModal({ isOpen, onClose, user, onSuccess }) {
                 </div>
               ) : (
                 myCashbons.map((cb) => {
+                  const lowerStatus = (cb.status || '').toLowerCase();
+                  const isPaid = lowerStatus.includes('lunas') || lowerStatus === 'paid';
                   const isApproved =
-                    (cb.status || '').toLowerCase().includes('setuju') ||
-                    cb.status === 'approved';
+                    !isPaid && (lowerStatus.includes('setuju') || lowerStatus === 'approved');
                   const isRejected =
-                    (cb.status || '').toLowerCase().includes('tolak') ||
-                    cb.status === 'rejected';
+                    lowerStatus.includes('tolak') || lowerStatus === 'rejected';
                   const isPending =
-                    (cb.status || '').toLowerCase().includes('menunggu') ||
-                    (cb.status || '').toLowerCase().includes('pending') ||
-                    (!isApproved && !isRejected);
+                    lowerStatus.includes('menunggu') ||
+                    lowerStatus.includes('pending') ||
+                    (!isPaid && !isApproved && !isRejected);
 
                   return (
                     <div
                       key={cb.id}
                       className={`p-3 rounded-2xl border transition space-y-2 ${
-                        isApproved
+                        isPaid
+                          ? 'bg-teal-50/40 border-teal-200'
+                          : isApproved
                           ? 'bg-emerald-50/40 border-emerald-200'
                           : isRejected
                           ? 'bg-rose-50/40 border-rose-200'
@@ -461,6 +477,12 @@ export default function CashbonModal({ isOpen, onClose, user, onSuccess }) {
 
                         {/* Status Badge */}
                         <div className="shrink-0 text-right">
+                          {isPaid && (
+                            <span className="inline-flex items-center gap-1 text-[9px] font-black px-2 py-0.5 rounded-full bg-teal-100 text-teal-800 border border-teal-300">
+                              <CheckCircle2 className="w-3 h-3 text-teal-600" />
+                              <span>Lunas</span>
+                            </span>
+                          )}
                           {isApproved && (
                             <span className="inline-flex items-center gap-1 text-[9px] font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
                               <CheckCircle2 className="w-3 h-3 text-emerald-600" />
@@ -483,6 +505,12 @@ export default function CashbonModal({ isOpen, onClose, user, onSuccess }) {
                       </div>
 
                       {/* Info Tambahan Sesuai Status */}
+                      {isPaid && (
+                        <div className="text-[10px] text-teal-800 bg-teal-100/60 p-2 rounded-xl border border-teal-200">
+                          ✓ Kasbon sebesar <strong>{formatRupiah(cb.nominal)}</strong> (periode <strong>{cb.target_period}</strong>) telah ditandai <strong>LUNAS</strong> oleh Finance.
+                        </div>
+                      )}
+
                       {isApproved && (
                         <div className="text-[10px] text-emerald-800 bg-emerald-100/60 p-2 rounded-xl border border-emerald-200">
                           ✓ Kasbon telah disetujui Finance sebesar <strong>{formatRupiah(cb.nominal)}</strong>

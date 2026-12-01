@@ -170,10 +170,15 @@ export default function AdminFinanceDashboard({ onBack }) {
     const lower = s.toLowerCase();
     return lower.includes('menunggu') || lower.includes('pending') || lower.includes('diajukan') || lower.includes('tunggu');
   };
+  const isPaidCashbon = (s) => {
+    if (!s) return false;
+    const lower = s.toLowerCase();
+    return lower.includes('lunas') || lower === 'paid';
+  };
   const isApprovedCashbon = (s) => {
     if (!s) return false;
     const lower = s.toLowerCase();
-    return lower.includes('setuju') || lower === 'approved';
+    return !isPaidCashbon(s) && (lower.includes('setuju') || lower === 'approved');
   };
   const isRejectedCashbon = (s) => {
     if (!s) return false;
@@ -520,6 +525,66 @@ export default function AdminFinanceDashboard({ onBack }) {
     } catch (err) {
       console.error('Update cashbon nominal error:', err);
       alert(`Gagal memperbarui nominal kasbon: ${err.message}`);
+    }
+  };
+
+  // Handler Tandai Kasbon Lunas (Otomatis pindah ke bagian Riwayat)
+  const handleMarkCashbonPaid = async (item) => {
+    try {
+      const nowIso = new Date().toISOString();
+      let { error } = await supabase
+        .from('cashbons')
+        .update({
+          status: 'Lunas',
+          paid_at: nowIso,
+        })
+        .eq('id', item.id);
+
+      // Fallback jika kolom paid_at belum ada di skema Supabase
+      if (error && error.code === 'PGRST204') {
+        const retryRes = await supabase
+          .from('cashbons')
+          .update({ status: 'Lunas' })
+          .eq('id', item.id);
+        error = retryRes.error;
+      }
+
+      if (error) {
+        console.warn('Supabase mark cashbon paid notice:', error);
+      }
+
+      const itemWithUpdate = {
+        ...item,
+        status: 'Lunas',
+        paid_at: nowIso,
+      };
+
+      if (typeof window !== 'undefined') {
+        try {
+          const local = JSON.parse(localStorage.getItem('pwa_cashbons_local') || '[]');
+          const idx = local.findIndex((c) => c.id === item.id);
+          if (idx >= 0) {
+            local[idx] = { ...local[idx], ...itemWithUpdate };
+          } else {
+            local.push(itemWithUpdate);
+          }
+          localStorage.setItem('pwa_cashbons_local', JSON.stringify(local));
+          window.dispatchEvent(new Event('pwa_cashbons_updated'));
+        } catch (e) {}
+      }
+
+      setCashbonRequests((prev) =>
+        prev.map((c) => (c.id === item.id ? { ...c, ...itemWithUpdate } : c))
+      );
+
+      setSalaryMsg({
+        type: 'success',
+        text: `Kasbon ${item.employee_name} (${formatRupiah(item.nominal)}) ditandai LUNAS dan dipindahkan ke Riwayat!`,
+      });
+      setTimeout(() => setSalaryMsg({ type: '', text: '' }), 4000);
+    } catch (err) {
+      console.error('Mark cashbon paid error:', err);
+      alert(`Gagal menandai kasbon lunas: ${err.message}`);
     }
   };
 
@@ -871,6 +936,8 @@ export default function AdminFinanceDashboard({ onBack }) {
       filtered = filtered.filter((c) => isPendingCashbon(c.status));
     } else if (cashbonStatusFilter === 'approved') {
       filtered = filtered.filter((c) => isApprovedCashbon(c.status));
+    } else if (cashbonStatusFilter === 'paid') {
+      filtered = filtered.filter((c) => isPaidCashbon(c.status));
     } else if (cashbonStatusFilter === 'rejected') {
       filtered = filtered.filter((c) => isRejectedCashbon(c.status));
     }
@@ -1231,8 +1298,33 @@ export default function AdminFinanceDashboard({ onBack }) {
       fetchLeaves();
     } else if (payrollSubTab === 'corrections') {
       handleRefreshCorrections();
+    } else if (payrollSubTab === 'overtime') {
+      loadOvertimeRequests?.();
     }
   }, [payrollSubTab, cashierDateFilter]);
+
+  // Helper agregasi uang lembur disetujui berdasarkan rentang cut-off & pencocokan nama case-insensitive
+  const calcApprovedOvertimeSum = (otsSource, empId, empName, payday, targetMonth, targetYear) => {
+    const cleanName = (empName || '').toLowerCase().trim();
+    const targetPeriod = `${targetMonth} ${targetYear}`;
+    const dr = getCutoffDateRange(targetMonth, targetYear, payday || 1);
+
+    return (otsSource || [])
+      .filter((ot) => {
+        const matchEmp =
+          (empId && ot.employee_id === empId) ||
+          (cleanName && ot.employee_name && ot.employee_name.toLowerCase().trim() === cleanName);
+        let matchPeriod = false;
+        if (dr) {
+          const otD = new Date(ot.date);
+          matchPeriod = otD >= new Date(dr.start) && otD <= new Date(dr.end);
+        } else {
+          matchPeriod = getPeriodFromDate(ot.date) === targetPeriod;
+        }
+        return matchEmp && matchPeriod && ot.status === 'Disetujui Finance';
+      })
+      .reduce((sum, item) => sum + (Number(item.nominal) || 0), 0);
+  };
 
   // Helper mencari apakah staf sudah memiliki slip gaji di periode tertentu
   const findExistingSlip = (empId, empName, targetPeriod) => {
@@ -1287,21 +1379,16 @@ export default function AdminFinanceDashboard({ onBack }) {
       const prevSlip = prevPeriod ? findExistingSlip(empId, empName, prevPeriod) : null;
       const pkg = staff ? (employeeSalaries[staff.id] || employeeSalaries[staff.full_name] || null) : null;
 
-      const approvedOtSum = (overtimeRequests || [])
-        .filter((ot) => {
-          const matchEmp = (staff && ot.employee_id === staff.id) || ot.employee_name === empName;
-          const payday = pkg?.payday_date || 1;
-          const dr = getCutoffDateRange(targetMonth, targetYear, payday);
-          let matchPeriod = false;
-          if (dr) {
-             const otD = new Date(ot.date);
-             matchPeriod = otD >= new Date(dr.start) && otD <= new Date(dr.end);
-          } else {
-             matchPeriod = getPeriodFromDate(ot.date) === targetPeriod;
-          }
-          return matchEmp && matchPeriod && ot.status === 'Disetujui Finance';
-        })
-        .reduce((sum, item) => sum + (Number(item.nominal) || 0), 0);
+      // Ambil data lembur terbaru dari cloud agar penarikan ke slip gaji selalu akurat
+      const latestOts = (await loadOvertimeRequests?.()) || overtimeRequests || [];
+      const approvedOtSum = calcApprovedOvertimeSum(
+        latestOts,
+        staff?.id,
+        empName,
+        pkg?.payday_date || 1,
+        targetMonth,
+        targetYear
+      );
 
       // Hitung otomatis denda presensi dan proporsional gaji pokok
       let autoLateFee = 0;
@@ -1378,7 +1465,7 @@ export default function AdminFinanceDashboard({ onBack }) {
       // Default hari hadir: ambil dari workedDays jika ada record presensi/izin, jika tidak ada riwayat sama sekali default 26
       const defaultDays = (empId && (presentDays > 0 || paidLeaveDays > 0)) ? workedDays : 26;
       let calculatedBasic = masterBasic;
-      if (defaultDays < 26) {
+      if (defaultDays !== 26) {
         calculatedBasic = Math.round((masterBasic / 26) * defaultDays);
       }
 
@@ -1387,7 +1474,7 @@ export default function AdminFinanceDashboard({ onBack }) {
           const matchEmp = (empId && cb.employee_id === empId) ||
             (cb.employee_name && cb.employee_name.toLowerCase().trim() === empName.toLowerCase().trim());
           const matchPeriod = (cb.target_period || '').toLowerCase().trim() === targetPeriod.toLowerCase().trim();
-          return matchEmp && matchPeriod && (cb.status === 'Disetujui' || cb.status === 'approved');
+          return matchEmp && matchPeriod && isApprovedCashbon(cb.status);
         })
         .reduce((sum, item) => sum + (Number(item.nominal) || 0), 0);
 
@@ -1462,10 +1549,11 @@ export default function AdminFinanceDashboard({ onBack }) {
       return;
     }
     
-    // Prepare CSV data
+    // Prepare CSV data (selaras 100% dengan struktur Import CSV)
     const headers = [
       "Periode", "Nama Pegawai", "Cabang/Outlet", "Hari Hadir", "Cut-Off (Tgl Gajian)",
-      "Gaji Pokok", "Tj. Jabatan", "Tj. Anak", "Tj. Istri", "Uang Makan", "Tj. Kedisiplinan", "Uang Lembur", "Insentif Tambahan",
+      "Gaji Pokok Penuh", "Gaji Pokok Diterima", "Tj. Jabatan", "Tj. Anak", "Tj. Istri", "Uang Makan", "Tj. Kedisiplinan", "Uang Lembur",
+      "Jumlah Hari (+Day)", "Insentif Tambahan (+Day)", "Catatan (+Day)",
       "Potongan Kehadiran", "Potongan Disiplin/Lain", "Potongan Uang Makan", "Cash Bon",
       "TAKE HOME PAY"
     ];
@@ -1485,13 +1573,16 @@ export default function AdminFinanceDashboard({ onBack }) {
         slip.attended_days !== undefined ? slip.attended_days : 26,
         `Tgl ${payday}`,
         slip.master_basic_salary || slip.basic_salary || 0,
+        slip.basic_salary || 0,
         slip.position_allowance || 0,
         slip.child_allowance || 0,
         slip.spouse_allowance || 0,
         slip.meal_allowance || 0,
         slip.discipline_allowance || 0,
         slip.overtime_pay || 0,
+        slip.plus_day_count || 0,
         slip.plus_day_pay || 0,
+        (slip.plus_day_note || '').replace(/"/g, '""'),
         slip.attendance_deduction || 0,
         slip.discipline_deduction || 0,
         slip.meal_deduction || 0,
@@ -1500,14 +1591,16 @@ export default function AdminFinanceDashboard({ onBack }) {
       ].map(v => `"${v}"`).join(",");
     });
     
-    const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows].join("\n");
-    const encodedUri = encodeURI(csvContent);
+    const csvContent = "\uFEFF" + [headers.join(","), ...rows].join("\r\n");
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
+    link.setAttribute("href", url);
     link.setAttribute("download", `Laporan_Gaji_${salaryMonth}_${salaryYear}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   // Unduh Template Spreadsheet CSV Siap Pakai
@@ -1516,14 +1609,17 @@ export default function AdminFinanceDashboard({ onBack }) {
       "Periode",
       "Nama Pegawai",
       "Hari Hadir",
-      "Gaji Pokok",
+      "Gaji Pokok Penuh",
+      "Gaji Pokok Diterima",
       "Tj Jabatan",
       "Tj Anak",
       "Tj Istri",
       "Uang Makan",
       "Tj Kedisiplinan",
       "Uang Lembur",
-      "Insentif Tambahan",
+      "Jumlah Hari (+Day)",
+      "Insentif Tambahan (+Day)",
+      "Catatan (+Day)",
       "Potongan Kehadiran",
       "Potongan Disiplin",
       "Potongan Uang Makan",
@@ -1539,11 +1635,13 @@ export default function AdminFinanceDashboard({ onBack }) {
 
     const sampleRows = sampleStaff.map((emp) => {
       const pkg = employeeSalaries[emp.id] || employeeSalaries[emp.full_name] || {};
+      const masterBasic = Number(pkg.basic_salary || 2500000);
       return [
         targetPeriod,
         emp.full_name,
         26,
-        pkg.basic_salary || 2500000,
+        masterBasic,
+        "",
         pkg.position_allowance || 0,
         pkg.child_allowance || 0,
         pkg.spouse_allowance || 0,
@@ -1552,28 +1650,42 @@ export default function AdminFinanceDashboard({ onBack }) {
         0,
         0,
         0,
+        "",
+        0,
         0,
         0,
         0
       ].map(v => `"${v}"`).join(",");
     });
 
-    const csvContent = "data:text/csv;charset=utf-8," + [templateHeaders.join(","), ...sampleRows].join("\n");
-    const encodedUri = encodeURI(csvContent);
+    const csvContent = "\uFEFF" + [templateHeaders.join(","), ...sampleRows].join("\r\n");
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
+    link.setAttribute("href", url);
     link.setAttribute("download", `Template_Import_Gaji_${salaryMonth}_${salaryYear}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
-  // Helper parsing angka dari berbagai format spreadsheet (Rp, titik, koma)
+  // Helper parsing angka dari berbagai format spreadsheet (Rp, IDR, kurung akuntansi, titik, koma)
   const parseNumericValue = (val) => {
-    if (typeof val === 'number') return val;
+    if (typeof val === 'number') return isNaN(val) ? 0 : Math.round(val);
     if (!val) return 0;
-    let str = String(val).trim().replace(/Rp/gi, '').trim();
+    let raw = String(val).replace(/\u00A0/g, ' ').trim();
+    if (raw === '-' || raw === '') return 0;
+
+    let isNegative = false;
+    if ((raw.startsWith('(') && raw.endsWith(')')) || raw.startsWith('-')) {
+      isNegative = true;
+      raw = raw.replace(/[()]/g, '').replace(/^-/, '').trim();
+    }
+
+    let str = raw.replace(/Rp|IDR/gi, '').replace(/,-$/g, '').replace(/\s+/g, '').trim();
     if (str === '-' || str === '') return 0;
+
     if (str.includes('.') && !str.includes(',')) {
       const parts = str.split('.');
       if (parts.length > 2 || (parts.length === 2 && parts[1].length === 3)) {
@@ -1593,8 +1705,20 @@ export default function AdminFinanceDashboard({ onBack }) {
         str = str.replace(/,/g, '');
       }
     }
+
     const num = parseFloat(str);
-    return isNaN(num) ? 0 : Math.round(num);
+    if (isNaN(num)) return 0;
+    return isNegative ? -Math.round(num) : Math.round(num);
+  };
+
+  const parseDaysValue = (val) => {
+    if (typeof val === 'number') return isNaN(val) ? 26 : val;
+    const raw = String(val || '').trim();
+    if (!raw) return 26;
+    const cleaned = raw.replace(/[^0-9.,]/g, '').replace(',', '.');
+    const num = parseFloat(cleaned);
+    if (isNaN(num)) return 26;
+    return Math.max(0, Math.round(num * 10) / 10);
   };
 
   // Handler saat file CSV dipilih
@@ -1607,8 +1731,9 @@ export default function AdminFinanceDashboard({ onBack }) {
     const reader = new FileReader();
     reader.onload = (event) => {
       try {
-        const text = event.target?.result;
-        if (typeof text !== 'string') return;
+        const rawText = event.target?.result;
+        if (typeof rawText !== 'string') return;
+        const text = rawText.replace(/^\uFEFF/, '');
 
         const lines = text.split(/\r?\n/).filter((line) => line.trim() !== '');
         if (lines.length < 2) {
@@ -1620,7 +1745,10 @@ export default function AdminFinanceDashboard({ onBack }) {
         let delimiter = ',';
         const semicolonCount = (headerLine.match(/;/g) || []).length;
         const commaCount = (headerLine.match(/,/g) || []).length;
-        if (semicolonCount > commaCount) {
+        const tabCount = (headerLine.match(/\t/g) || []).length;
+        if (tabCount > commaCount && tabCount > semicolonCount) {
+          delimiter = '\t';
+        } else if (semicolonCount > commaCount) {
           delimiter = ';';
         }
 
@@ -1653,27 +1781,35 @@ export default function AdminFinanceDashboard({ onBack }) {
           h.toLowerCase().replace(/[^a-z0-9]/g, '')
         );
 
-        const findColumnIndex = (keywords) => {
-          return cleanHeaders.findIndex((h) =>
-            keywords.some((k) => h.includes(k))
-          );
+        // Prioritaskan pencocokan persis, lalu parsial sambil mengecualikan kata yang bisa bentrok
+        const findColumnIndex = (exactKeywords, partialKeywords = [], excludeKeywords = []) => {
+          const exactIdx = cleanHeaders.findIndex((h) => exactKeywords.includes(h));
+          if (exactIdx !== -1) return exactIdx;
+          return cleanHeaders.findIndex((h) => {
+            if (excludeKeywords.some((ex) => h.includes(ex))) return false;
+            return partialKeywords.some((k) => h.includes(k));
+          });
         };
 
-        const idxPeriod = findColumnIndex(['periode', 'bulan', 'period']);
-        const idxName = findColumnIndex(['namapegawai', 'namakaryawan', 'namastaf', 'nama', 'karyawan', 'staf', 'pegawai', 'employee']);
-        const idxDays = findColumnIndex(['harihadir', 'hadir', 'hari', 'jumlahhadir', 'days', 'attendeddays']);
-        const idxBasic = findColumnIndex(['gajipokok', 'pokok', 'gapok', 'basicsalary', 'masterbasicsalary']);
-        const idxPos = findColumnIndex(['tjjabatan', 'tunjanganjabatan', 'jabatan', 'positionallowance']);
-        const idxChild = findColumnIndex(['tjanak', 'tunjangananak', 'anak', 'childallowance']);
-        const idxSpouse = findColumnIndex(['tjistri', 'tunjanganistri', 'istri', 'spouseallowance']);
-        const idxMeal = findColumnIndex(['uangmakan', 'makan', 'mealallowance', 'attendanceallowance']);
-        const idxDisc = findColumnIndex(['tjkedisiplinan', 'kedisiplinan', 'disiplin', 'disciplineallowance']);
-        const idxOt = findColumnIndex(['uanglembur', 'lembur', 'overtime', 'overtimepay']);
-        const idxPlusDay = findColumnIndex(['insentiftambahan', 'insentif', 'plusday', 'plusdaypay', 'tambahan']);
-        const idxAttDed = findColumnIndex(['potongankehadiran', 'potonganhadir', 'attendancededuction']);
-        const idxDiscDed = findColumnIndex(['potongandisiplin', 'denda', 'terlambat', 'disciplinededuction']);
-        const idxMealDed = findColumnIndex(['potonganuangmakan', 'potonganmakan', 'mealdeduction']);
-        const idxCashBon = findColumnIndex(['cashbon', 'kasbon', 'potongancashbon', 'potonganlain', 'deductions']);
+        const idxPeriod = findColumnIndex(['periode', 'bulan', 'period'], ['periode', 'period']);
+        const idxName = findColumnIndex(['namapegawai', 'namakaryawan', 'namastaf', 'nama', 'employee'], ['namapegawai', 'namakaryawan', 'namastaf', 'pegawai', 'karyawan', 'staf'], ['jabatan']);
+        const idxDays = findColumnIndex(['harihadir', 'jumlahhadir', 'attendeddays', 'hadir', 'hari', 'days'], ['harihadir', 'jumlahhadir', 'attended'], ['potongan', 'plusday', 'tambahan', 'denda', 'kehadiran', 'day']);
+        const idxMasterBasic = findColumnIndex(['gajipokokpenuh', 'gajipokok1bln', 'gajipokok1blnpenuh', 'masterbasicsalary'], ['gajipokokpenuh', 'masterbasic']);
+        const idxReceivedBasic = findColumnIndex(['gajipokokditerima', 'basicsalaryreceived'], ['gajipokokditerima']);
+        const idxBasicFallback = findColumnIndex(['gajipokok', 'pokok', 'gapok', 'basicsalary'], ['gajipokok', 'gapok', 'basicsalary'], ['penuh', 'diterima', 'potongan']);
+        const idxPos = findColumnIndex(['tjjabatan', 'tunjanganjabatan', 'jabatan', 'positionallowance'], ['tjjabatan', 'tunjanganjabatan', 'jabatan', 'position'], ['potongan']);
+        const idxChild = findColumnIndex(['tjanak', 'tunjangananak', 'anak', 'childallowance'], ['tjanak', 'tunjangananak', 'anak', 'child'], ['potongan']);
+        const idxSpouse = findColumnIndex(['tjistri', 'tunjanganistri', 'istri', 'spouseallowance'], ['tjistri', 'tunjanganistri', 'istri', 'keluarga', 'spouse'], ['potongan']);
+        const idxMeal = findColumnIndex(['uangmakan', 'tjmakan', 'tunjanganmakan', 'makan', 'mealallowance', 'attendanceallowance'], ['uangmakan', 'tjmakan', 'tunjanganmakan', 'mealallowance'], ['potongan']);
+        const idxDisc = findColumnIndex(['tjkedisiplinan', 'tunjangankedisiplinan', 'tjdisiplin', 'kedisiplinan', 'disciplineallowance'], ['tjkedisiplinan', 'tunjangankedisiplinan', 'tjdisiplin', 'kedisiplinan', 'disciplineallowance'], ['potongan', 'denda']);
+        const idxOt = findColumnIndex(['uanglembur', 'lembur', 'overtime', 'overtimepay'], ['uanglembur', 'lembur', 'overtime'], ['potongan']);
+        const idxPlusDayCount = findColumnIndex(['jumlahhariday', 'jumlahhariplusday', 'plusdaycount', 'hariday'], ['jumlahhariday', 'jumlahhariplus', 'plusdaycount']);
+        const idxPlusDay = findColumnIndex(['insentiftambahanday', 'insentiftambahan', 'totaluangperbantuan', 'plusdaypay', 'insentif', 'plusday', 'tambahan'], ['insentif', 'plusday', 'perbantuan'], ['jumlahhari', 'catatan', 'keterangan', 'note', 'count']);
+        const idxPlusDayNote = findColumnIndex(['catatanday', 'catatanplusday', 'keteranganevent', 'plusdaynote'], ['catatanday', 'catatanplusday', 'plusdaynote', 'keteranganevent']);
+        const idxAttDed = findColumnIndex(['potongankehadiran', 'potonganhadir', 'attendancededuction'], ['potongankehadiran', 'potonganhadir', 'attendancededuction']);
+        const idxDiscDed = findColumnIndex(['potongandisiplin', 'potongandisiplinlain', 'potongankedisiplinan', 'dendapresensi', 'disciplinededuction'], ['potongandisiplin', 'potongankedisiplinan', 'dendapresensi', 'disciplinededuction']);
+        const idxMealDed = findColumnIndex(['potonganuangmakan', 'potonganmakan', 'mealdeduction'], ['potonganuangmakan', 'potonganmakan', 'mealdeduction']);
+        const idxCashBon = findColumnIndex(['cashbon', 'kasbon', 'potongancashbon', 'potongankasbon', 'deductions'], ['cashbon', 'kasbon', 'deductions']);
 
         if (idxName === -1) {
           alert('Kolom "Nama Pegawai" tidak ditemukan di file CSV. Harap pastikan header kolom sudah benar atau unduh template CSV.');
@@ -1688,21 +1824,50 @@ export default function AdminFinanceDashboard({ onBack }) {
           const rawName = (idxName !== -1 ? values[idxName] : '')?.trim() || '';
           if (!rawName) continue;
 
-          const matchedEmp = employeesList.find((e) => {
-            const cleanEmp = (e.full_name || '').toLowerCase().trim();
-            const cleanTarget = rawName.toLowerCase().trim();
-            return cleanEmp === cleanTarget || cleanEmp.includes(cleanTarget) || cleanTarget.includes(cleanEmp);
-          });
+          const cleanTarget = rawName.toLowerCase().trim();
+          let matchedEmp = employeesList.find(
+            (emp) => (emp.full_name || '').toLowerCase().trim() === cleanTarget
+          );
+          let isAmbiguous = false;
+          let ambiguousNames = '';
+          if (!matchedEmp) {
+            const partialMatches = employeesList.filter((emp) => {
+              const cleanEmp = (emp.full_name || '').toLowerCase().trim();
+              return cleanEmp && (cleanEmp.includes(cleanTarget) || cleanTarget.includes(cleanEmp));
+            });
+            if (partialMatches.length === 1) {
+              matchedEmp = partialMatches[0];
+            } else if (partialMatches.length > 1) {
+              isAmbiguous = true;
+              ambiguousNames = partialMatches.map((m) => m.full_name).slice(0, 3).join(', ');
+            }
+          }
 
           const rowPeriod = (idxPeriod !== -1 && values[idxPeriod]?.trim())
             ? values[idxPeriod].trim()
             : `${salaryMonth} ${salaryYear}`;
 
           const rawDays = idxDays !== -1 ? values[idxDays]?.trim() : '';
-          const attendedDays = rawDays !== '' && !isNaN(Number(rawDays)) ? Number(rawDays) : 26;
+          const attendedDays = parseDaysValue(rawDays);
 
-          const masterBasic = idxBasic !== -1 ? parseNumericValue(values[idxBasic]) : (matchedEmp ? (employeeSalaries[matchedEmp.id]?.basic_salary || 0) : 0);
-          const calculatedBasic = attendedDays >= 26 ? masterBasic : Math.round((masterBasic / 26) * attendedDays);
+          const pkgBasic = matchedEmp ? Number(employeeSalaries[matchedEmp.id]?.basic_salary || employeeSalaries[matchedEmp.full_name]?.basic_salary || 0) : 0;
+          const rawMasterVal = idxMasterBasic !== -1 && values[idxMasterBasic]?.trim() !== ''
+            ? parseNumericValue(values[idxMasterBasic])
+            : (idxBasicFallback !== -1 && values[idxBasicFallback]?.trim() !== '' ? parseNumericValue(values[idxBasicFallback]) : null);
+
+          const hasExplicitReceived = idxReceivedBasic !== -1 && values[idxReceivedBasic]?.trim() !== '';
+          const explicitReceivedVal = hasExplicitReceived ? parseNumericValue(values[idxReceivedBasic]) : 0;
+
+          let masterBasic = rawMasterVal !== null ? rawMasterVal : pkgBasic;
+          let calculatedBasic = 0;
+
+          if (hasExplicitReceived) {
+            // Jika kolom "Gaji Pokok Diterima" diisi eksplisit, pakai nilai tersebut langsung tanpa prorata ulang
+            calculatedBasic = explicitReceivedVal;
+            if (!masterBasic) masterBasic = explicitReceivedVal;
+          } else {
+            calculatedBasic = attendedDays === 26 ? masterBasic : Math.round((masterBasic / 26) * attendedDays);
+          }
 
           const posAllowance = idxPos !== -1 ? parseNumericValue(values[idxPos]) : 0;
           const childAllowance = idxChild !== -1 ? parseNumericValue(values[idxChild]) : 0;
@@ -1710,7 +1875,9 @@ export default function AdminFinanceDashboard({ onBack }) {
           const mealAllowance = idxMeal !== -1 ? parseNumericValue(values[idxMeal]) : 0;
           const discAllowance = idxDisc !== -1 ? parseNumericValue(values[idxDisc]) : 0;
           const overtimePay = idxOt !== -1 ? parseNumericValue(values[idxOt]) : 0;
+          const plusDayCount = idxPlusDayCount !== -1 ? parseNumericValue(values[idxPlusDayCount]) : 0;
           const plusDayPay = idxPlusDay !== -1 ? parseNumericValue(values[idxPlusDay]) : 0;
+          const plusDayNote = idxPlusDayNote !== -1 ? (values[idxPlusDayNote]?.trim() || '') : '';
 
           const attDeduction = idxAttDed !== -1 ? parseNumericValue(values[idxAttDed]) : 0;
           const discDeduction = idxDiscDed !== -1 ? parseNumericValue(values[idxDiscDed]) : 0;
@@ -1723,9 +1890,11 @@ export default function AdminFinanceDashboard({ onBack }) {
 
           const existingSlip = matchedEmp ? findExistingSlip(matchedEmp.id, matchedEmp.full_name, rowPeriod) : null;
 
-          const isValid = Boolean(matchedEmp);
+          const isValid = Boolean(matchedEmp) && !isAmbiguous;
           let validationError = '';
-          if (!matchedEmp) {
+          if (isAmbiguous) {
+            validationError = `Nama ambigu (${ambiguousNames})`;
+          } else if (!matchedEmp) {
             validationError = `Staf "${rawName}" tidak ditemukan`;
           }
 
@@ -1742,7 +1911,9 @@ export default function AdminFinanceDashboard({ onBack }) {
             meal_allowance: mealAllowance,
             discipline_allowance: discAllowance,
             overtime_pay: overtimePay,
+            plus_day_count: plusDayCount,
             plus_day_pay: plusDayPay,
+            plus_day_note: plusDayNote,
             attendance_deduction: attDeduction,
             discipline_deduction: discDeduction,
             meal_deduction: mealDeduction,
@@ -1809,7 +1980,9 @@ export default function AdminFinanceDashboard({ onBack }) {
         const targetPeriod = row.period || `${salaryMonth} ${salaryYear}`;
         const attendedDays = row.attended_days !== undefined ? Number(row.attended_days) : 26;
         const masterBasic = Number(row.master_basic_salary || 0);
-        const finalBasic = attendedDays >= 26 ? masterBasic : Math.round((masterBasic / 26) * attendedDays);
+        const finalBasic = row.basic_salary !== undefined
+          ? Number(row.basic_salary)
+          : (attendedDays === 26 ? masterBasic : Math.round((masterBasic / 26) * attendedDays));
 
         const child = Number(row.child_allowance || 0);
         const spouse = Number(row.spouse_allowance || 0);
@@ -1817,7 +1990,9 @@ export default function AdminFinanceDashboard({ onBack }) {
         const meal = Number(row.meal_allowance || 0);
         const disc = Number(row.discipline_allowance || 0);
         const ot = Number(row.overtime_pay || 0);
+        const plusDayCount = Number(row.plus_day_count || 0);
         const plusDay = Number(row.plus_day_pay || 0);
+        const plusDayNote = row.plus_day_note || '';
 
         const attDed = Number(row.attendance_deduction || 0);
         const discDed = Number(row.discipline_deduction || 0);
@@ -1890,9 +2065,9 @@ export default function AdminFinanceDashboard({ onBack }) {
           meal_allowance: meal,
           discipline_allowance: disc,
           overtime_pay: ot,
-          plus_day_count: 0,
+          plus_day_count: plusDayCount,
           plus_day_pay: plusDay,
-          plus_day_note: '',
+          plus_day_note: plusDayNote,
           meal_deduction: mealDed,
           attendance_deduction: attDed,
           discipline_deduction: discDed,
@@ -1986,21 +2161,15 @@ export default function AdminFinanceDashboard({ onBack }) {
     const staff = employeesList.find((e) => e.id === empId);
     const pkg = staff ? (employeeSalaries[staff.id] || employeeSalaries[staff.full_name] || null) : null;
     
-    const approvedOtSum = (overtimeRequests || [])
-      .filter((ot) => {
-        const matchEmp = (staff && ot.employee_id === staff.id) || ot.employee_name === empName;
-        const payday = pkg?.payday_date || 1;
-        const dr = getCutoffDateRange(targetMonth, targetYear, payday);
-        let matchPeriod = false;
-        if (dr) {
-           const otD = new Date(ot.date);
-           matchPeriod = otD >= new Date(dr.start) && otD <= new Date(dr.end);
-        } else {
-           matchPeriod = getPeriodFromDate(ot.date) === targetPeriod;
-        }
-        return matchEmp && matchPeriod && ot.status === 'Disetujui Finance';
-      })
-      .reduce((sum, item) => sum + (Number(item.nominal) || 0), 0);
+    const latestOts = (await loadOvertimeRequests?.()) || overtimeRequests || [];
+    const approvedOtSum = calcApprovedOvertimeSum(
+      latestOts,
+      staff?.id,
+      empName,
+      pkg?.payday_date || 1,
+      targetMonth,
+      targetYear
+    );
 
     let autoLateFee = 0;
     let lateTimes = 0;
@@ -2067,7 +2236,7 @@ export default function AdminFinanceDashboard({ onBack }) {
     let masterBasic = Number(pkg?.basic_salary || newSalary.master_basic_salary || newSalary.basic_salary || 0);
     const daysCount = workedDays > 0 ? workedDays : 26;
     let calculatedBasic = masterBasic;
-    if (daysCount < 26) {
+    if (daysCount !== 26) {
        calculatedBasic = Math.round((masterBasic / 26) * daysCount);
     }
 
@@ -2076,7 +2245,7 @@ export default function AdminFinanceDashboard({ onBack }) {
         const matchEmp = (empId && cb.employee_id === empId) ||
           (cb.employee_name && cb.employee_name.toLowerCase().trim() === empName.toLowerCase().trim());
         const matchPeriod = (cb.target_period || '').toLowerCase().trim() === targetPeriod.toLowerCase().trim();
-        return matchEmp && matchPeriod && (cb.status === 'Disetujui' || cb.status === 'approved');
+        return matchEmp && matchPeriod && isApprovedCashbon(cb.status);
       })
       .reduce((sum, item) => sum + (Number(item.nominal) || 0), 0);
     
@@ -2111,7 +2280,7 @@ export default function AdminFinanceDashboard({ onBack }) {
     }
     const copiedMasterBasic = prevSlip.master_basic_salary ?? prevSlip.basic_salary ?? newSalary.master_basic_salary ?? newSalary.basic_salary;
     const currentAttendedDays = newSalary.attended_days !== undefined ? Number(newSalary.attended_days) : 26;
-    const calculatedBasic = currentAttendedDays >= 26 ? copiedMasterBasic : Math.round((copiedMasterBasic / 26) * currentAttendedDays);
+    const calculatedBasic = currentAttendedDays === 26 ? copiedMasterBasic : Math.round((copiedMasterBasic / 26) * currentAttendedDays);
 
     setNewSalary((prev) => ({
       ...prev,
@@ -2171,6 +2340,7 @@ export default function AdminFinanceDashboard({ onBack }) {
     setSalaryMsg({ type: '', text: '' });
 
     try {
+      const latestOts = (await loadOvertimeRequests?.()) || overtimeRequests || [];
       const prevPeriod = getPreviousPeriod(salaryMonth, salaryYear);
       let newSlips = [];
 
@@ -2185,21 +2355,14 @@ export default function AdminFinanceDashboard({ onBack }) {
         const meal = Number(prevSlip?.meal_allowance ?? pkg?.meal_allowance ?? 0);
         const discAllowance = Number(prevSlip?.discipline_allowance ?? pkg?.discipline_allowance ?? 0);
 
-        const approvedOtSum = (overtimeRequests || [])
-          .filter((ot) => {
-            const matchEmp = (emp.id && ot.employee_id === emp.id) || ot.employee_name === emp.full_name;
-            const payday = pkg?.payday_date || 1;
-            const dr = getCutoffDateRange(salaryMonth, salaryYear, payday);
-            let matchPeriod = false;
-            if (dr) {
-               const otD = new Date(ot.date);
-               matchPeriod = otD >= new Date(dr.start) && otD <= new Date(dr.end);
-            } else {
-               matchPeriod = getPeriodFromDate(ot.date) === targetPeriod;
-            }
-            return matchEmp && matchPeriod && ot.status === 'Disetujui Finance';
-          })
-          .reduce((sum, item) => sum + (Number(item.nominal) || 0), 0);
+        const approvedOtSum = calcApprovedOvertimeSum(
+          latestOts,
+          emp.id,
+          emp.full_name,
+          pkg?.payday_date || 1,
+          salaryMonth,
+          salaryYear
+        );
 
         let lateDeduction = 0;
         let workedDays = 0;
@@ -2258,7 +2421,7 @@ export default function AdminFinanceDashboard({ onBack }) {
         let masterBasic = Number(prevSlip?.master_basic_salary ?? prevSlip?.basic_salary ?? pkg?.basic_salary ?? 2000000);
         const daysCount = workedDays > 0 ? workedDays : 26;
         let calculatedBasic = masterBasic;
-        if (daysCount < 26) {
+        if (daysCount !== 26) {
            calculatedBasic = Math.round((masterBasic / 26) * daysCount);
         }
 
@@ -2269,7 +2432,7 @@ export default function AdminFinanceDashboard({ onBack }) {
             const matchEmp = (emp.id && cb.employee_id === emp.id) ||
               (cb.employee_name && cb.employee_name.toLowerCase().trim() === emp.full_name?.toLowerCase().trim());
             const matchPeriod = (cb.target_period || '').toLowerCase().trim() === targetPeriod.toLowerCase().trim();
-            return matchEmp && matchPeriod && (cb.status === 'Disetujui' || cb.status === 'approved');
+            return matchEmp && matchPeriod && isApprovedCashbon(cb.status);
           })
           .reduce((sum, item) => sum + (Number(item.nominal) || 0), 0);
 
@@ -3520,7 +3683,7 @@ export default function AdminFinanceDashboard({ onBack }) {
               ) : (
                 <div className="space-y-4">
                   {Object.entries(groupDataByPeriod(filteredLeaves, 'start_date')).map(([period, items]) => {
-                    const isExpanded = expandedLeavePeriods[period] !== false;
+                    const isExpanded = !!expandedLeavePeriods[period];
                     return (
                       <div key={period} className="bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
                         <button
@@ -3658,7 +3821,7 @@ export default function AdminFinanceDashboard({ onBack }) {
               ) : (
                 <div className="space-y-4">
                   {Object.entries(groupDataByPeriod(lateCorrections, 'attendance_date')).map(([period, items]) => {
-                    const isExpanded = expandedCorrectionPeriods[period] !== false;
+                    const isExpanded = !!expandedCorrectionPeriods[period];
                     return (
                       <div key={period} className="bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
                         <button
@@ -3681,8 +3844,13 @@ export default function AdminFinanceDashboard({ onBack }) {
                                     <span className="text-xs font-extrabold text-slate-900 block">
                                       {c.employee_name || 'Staf'}
                                     </span>
-                                    <span className="text-[10px] text-slate-500 font-medium">
-                                      {c.branch} &bull; Tanggal: {c.attendance_date}
+                                    <span className="text-[10px] text-slate-500 font-medium block">
+                                      {c.branch} &bull; Tgl Absen: {c.attendance_date}
+                                      {c.created_at && (
+                                        <span className="text-slate-400 ml-1">
+                                          (Diinput: {formatIndonesianDate(c.created_at)})
+                                        </span>
+                                      )}
                                     </span>
                                   </div>
                                   <span
@@ -3840,7 +4008,7 @@ export default function AdminFinanceDashboard({ onBack }) {
                           className="p-3.5 bg-slate-50 border border-slate-200/80 rounded-2xl hover:border-blue-200 transition space-y-3"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <span className="text-xs font-black text-slate-900">{ot.employee_name}</span>
                               <span className="text-[9px] font-bold px-2 py-0.5 rounded-md bg-blue-100 text-blue-800 border border-blue-200">
                                 {ot.branch}
@@ -3850,7 +4018,12 @@ export default function AdminFinanceDashboard({ onBack }) {
                                   {ot.position}
                                 </span>
                               )}
-                              <span className="text-[10px] text-slate-500 font-medium">• {ot.date}</span>
+                              <span className="text-[10px] text-slate-600 font-semibold">• Tgl Lembur: {ot.date}</span>
+                              {ot.created_at && (
+                                <span className="text-[9px] text-slate-400">
+                                  (Diinput: {formatIndonesianDate(ot.created_at)})
+                                </span>
+                              )}
                             </div>
                             <span className="text-[9px] font-black bg-orange-100 text-orange-800 px-2 py-0.5 rounded-full border border-orange-200">
                               Menunggu Keputusan
@@ -3967,7 +4140,7 @@ export default function AdminFinanceDashboard({ onBack }) {
                       });
 
                       return sortedPeriods.map(([period, ots]) => {
-                        const isExpanded = expandedOtHistoryPeriods[period] !== false; // default true
+                        const isExpanded = !!expandedOtHistoryPeriods[period];
                         return (
                           <div key={period} className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
                             <button
@@ -4007,6 +4180,11 @@ export default function AdminFinanceDashboard({ onBack }) {
                                             {ot.branch}
                                           </span>
                                           <span className="text-[10px] text-slate-500 font-medium">• {ot.date}</span>
+                                          {ot.created_at && (
+                                            <span className="text-[9px] text-slate-400">
+                                              (Diinput: {formatIndonesianDate(ot.created_at)})
+                                            </span>
+                                          )}
                                           <span
                                             className={`text-[9px] font-black px-2 py-0.5 rounded-full border ${
                                               isApproved
@@ -4207,11 +4385,12 @@ export default function AdminFinanceDashboard({ onBack }) {
 
                   <div className="flex items-center gap-2 flex-wrap">
                     {/* Filter Status Pills */}
-                    <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-[10px] font-bold">
+                    <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-[10px] font-bold flex-wrap">
                       {[
                         { id: 'all', label: 'Semua Status' },
                         { id: 'pending', label: 'Menunggu ACC' },
                         { id: 'approved', label: 'Disetujui' },
+                        { id: 'paid', label: 'Lunas' },
                         { id: 'rejected', label: 'Ditolak' },
                       ].map((st) => (
                         <button
@@ -4259,12 +4438,15 @@ export default function AdminFinanceDashboard({ onBack }) {
                   filtered = filtered.filter((c) => isPendingCashbon(c.status));
                 } else if (cashbonStatusFilter === 'approved') {
                   filtered = filtered.filter((c) => isApprovedCashbon(c.status));
+                } else if (cashbonStatusFilter === 'paid') {
+                  filtered = filtered.filter((c) => isPaidCashbon(c.status));
                 } else if (cashbonStatusFilter === 'rejected') {
                   filtered = filtered.filter((c) => isRejectedCashbon(c.status));
                 }
 
                 const pendingItems = filtered.filter((c) => isPendingCashbon(c.status));
-                const decidedItems = filtered.filter((c) => !isPendingCashbon(c.status));
+                const activeApprovedItems = filtered.filter((c) => isApprovedCashbon(c.status));
+                const historyItems = filtered.filter((c) => isPaidCashbon(c.status) || isRejectedCashbon(c.status));
 
                 return (
                   <div className="space-y-4">
@@ -4404,26 +4586,161 @@ export default function AdminFinanceDashboard({ onBack }) {
                       </div>
                     )}
 
-                    {/* SECTION 2: RIWAYAT KEPUTUSAN KASBON (ACC & DITOLAK) */}
-                    {(cashbonStatusFilter === 'all' || cashbonStatusFilter !== 'pending') && (
+                    {/* SECTION 2: KASBON DISETUJUI / AKTIF BERJALAN */}
+                    {(cashbonStatusFilter === 'all' || cashbonStatusFilter === 'approved') && (
+                      <div className="bg-white rounded-2xl p-4 border border-emerald-200/80 shadow-xs space-y-3">
+                        <div className="flex items-center justify-between pb-2 border-b border-slate-150">
+                          <div className="flex items-center gap-2">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                            <h4 className="text-xs font-black text-slate-800">
+                              Kasbon Aktif Disetujui — Belum Lunas ({activeApprovedItems.length})
+                            </h4>
+                          </div>
+                          <span className="text-[10px] text-emerald-700 font-bold">
+                            Klik Lunas jika sudah selesai dibayar/dipotong
+                          </span>
+                        </div>
+
+                        {activeApprovedItems.length === 0 ? (
+                          <div className="py-6 text-center text-xs text-slate-400 bg-slate-50/70 border border-slate-150 rounded-xl p-4">
+                            Tidak ada kasbon aktif yang sedang berjalan saat ini.
+                          </div>
+                        ) : (
+                          <div className="divide-y divide-slate-150">
+                            {activeApprovedItems.map((item) => (
+                              <div
+                                key={item.id}
+                                className="py-3 flex flex-wrap items-center justify-between gap-3"
+                              >
+                                <div>
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="text-xs font-black text-slate-900">
+                                      {item.employee_name}
+                                    </span>
+                                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                                      {item.branch}
+                                    </span>
+                                    <span className="text-[10px] text-slate-400">
+                                      • {formatIndonesianDate(item.date || item.created_at)}
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] text-slate-600 mt-0.5">
+                                    {item.reason}
+                                  </p>
+                                </div>
+
+                                <div className="text-right shrink-0 space-y-1">
+                                  {editingCashbonId === item.id ? (
+                                    <div className="flex items-center justify-end gap-1">
+                                      <div className="relative w-28">
+                                        <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[10px] font-black text-slate-400">Rp</span>
+                                        <input
+                                          type="number"
+                                          min="0"
+                                          step="10000"
+                                          value={editCashbonNominal}
+                                          onChange={(e) => setEditCashbonNominal(e.target.value)}
+                                          className="w-full bg-white border border-blue-400 rounded-lg pl-6 pr-1.5 py-0.5 text-xs font-black text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                                          autoFocus
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') handleSaveEditNominal(item, editCashbonNominal);
+                                            if (e.key === 'Escape') setEditingCashbonId(null);
+                                          }}
+                                        />
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSaveEditNominal(item, editCashbonNominal)}
+                                        className="p-1 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 transition cursor-pointer"
+                                        title="Simpan Nominal"
+                                        aria-label="Simpan"
+                                      >
+                                        <Check className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingCashbonId(null)}
+                                        className="p-1 rounded-md bg-slate-200 text-slate-600 hover:bg-slate-300 transition cursor-pointer"
+                                        title="Batal"
+                                        aria-label="Batal"
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <div className="flex items-center justify-end gap-1.5">
+                                      <span className="text-xs font-black text-slate-900">
+                                        {formatRupiah(item.nominal)}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingCashbonId(item.id);
+                                          setEditCashbonNominal(item.nominal);
+                                        }}
+                                        className="p-1 rounded-md text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition cursor-pointer"
+                                        title="Ubah nominal kasbon"
+                                        aria-label="Edit nominal"
+                                      >
+                                        <Edit3 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  )}
+
+                                  {(item.original_nominal && Number(item.original_nominal) !== Number(item.nominal)) && (
+                                    <div className="text-[9px] text-amber-600 font-bold">
+                                      Pengajuan: {formatRupiah(item.original_nominal)}
+                                    </div>
+                                  )}
+                                  {(!item.original_nominal && item.rejection_reason && item.rejection_reason.includes('Pengajuan awal')) && (
+                                    <div className="text-[9px] text-amber-600 font-bold">
+                                      {item.rejection_reason}
+                                    </div>
+                                  )}
+
+                                  <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                                    <span className="inline-flex items-center gap-1 text-[9px] font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
+                                      <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                                      <span>Disetujui ({item.target_period})</span>
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleMarkCashbonPaid(item)}
+                                      className="inline-flex items-center gap-1 text-[9px] font-black px-2.5 py-0.5 rounded-full bg-teal-600 hover:bg-teal-700 text-white shadow-2xs transition cursor-pointer active:scale-95"
+                                      title="Tandai kasbon ini sudah Lunas & pindahkan ke Riwayat"
+                                    >
+                                      <Check className="w-3 h-3" />
+                                      <span>Lunas</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* SECTION 3: RIWAYAT KASBON (LUNAS & DITOLAK) */}
+                    {(cashbonStatusFilter === 'all' || cashbonStatusFilter === 'paid' || cashbonStatusFilter === 'rejected') && (
                       <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs space-y-3">
                         <div className="flex items-center justify-between pb-2 border-b border-slate-150">
                           <h4 className="text-xs font-black text-slate-800">
-                            Riwayat Keputusan Kasbon ({decidedItems.length})
+                            Riwayat Kasbon — Lunas &amp; Ditolak ({historyItems.length})
                           </h4>
                           <span className="text-[10px] text-slate-400">
                             Tercatat di sistem cloud
                           </span>
                         </div>
 
-                        {decidedItems.length === 0 ? (
+                        {historyItems.length === 0 ? (
                           <div className="py-8 text-center text-xs text-slate-400 bg-slate-50/70 border border-slate-150 rounded-xl p-4">
-                            Belum ada riwayat keputusan kasbon untuk filter yang dipilih.
+                            Belum ada riwayat kasbon lunas atau ditolak untuk filter yang dipilih.
                           </div>
                         ) : (
                           <div className="divide-y divide-slate-150">
-                            {decidedItems.map((item) => {
-                              const isApproved = isApprovedCashbon(item.status);
+                            {historyItems.map((item) => {
+                              const isPaid = isPaidCashbon(item.status);
                               const isRejected = isRejectedCashbon(item.status);
 
                               return (
@@ -4446,6 +4763,11 @@ export default function AdminFinanceDashboard({ onBack }) {
                                     <p className="text-[11px] text-slate-600 mt-0.5">
                                       {item.reason}
                                     </p>
+                                    {isPaid && item.paid_at && (
+                                      <p className="text-[9px] text-teal-700 font-semibold mt-0.5">
+                                        Dilunasi pada: {formatIndonesianDate(item.paid_at)}
+                                      </p>
+                                    )}
                                     {isRejected && item.rejection_reason && (
                                       <p className="text-[10px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded-md mt-1 inline-block">
                                         <strong>Alasan Ditolak:</strong> &ldquo;{item.rejection_reason}&rdquo;
@@ -4454,90 +4776,29 @@ export default function AdminFinanceDashboard({ onBack }) {
                                   </div>
 
                                   <div className="text-right shrink-0">
-                                    {editingCashbonId === item.id ? (
-                                      <div className="flex items-center justify-end gap-1">
-                                        <div className="relative w-28">
-                                          <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[10px] font-black text-slate-400">Rp</span>
-                                          <input
-                                            type="number"
-                                            min="0"
-                                            step="10000"
-                                            value={editCashbonNominal}
-                                            onChange={(e) => setEditCashbonNominal(e.target.value)}
-                                            className="w-full bg-white border border-blue-400 rounded-lg pl-6 pr-1.5 py-0.5 text-xs font-black text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                                            autoFocus
-                                            onKeyDown={(e) => {
-                                              if (e.key === 'Enter') handleSaveEditNominal(item, editCashbonNominal);
-                                              if (e.key === 'Escape') setEditingCashbonId(null);
-                                            }}
-                                          />
-                                        </div>
-                                        <button
-                                          type="button"
-                                          onClick={() => handleSaveEditNominal(item, editCashbonNominal)}
-                                          className="p-1 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 transition cursor-pointer"
-                                          title="Simpan Nominal"
-                                          aria-label="Simpan"
-                                        >
-                                          <Check className="w-3 h-3" />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => setEditingCashbonId(null)}
-                                          className="p-1 rounded-md bg-slate-200 text-slate-600 hover:bg-slate-300 transition cursor-pointer"
-                                          title="Batal"
-                                          aria-label="Batal"
-                                        >
-                                          <X className="w-3 h-3" />
-                                        </button>
-                                      </div>
-                                    ) : (
-                                      <div className="flex items-center justify-end gap-1.5">
-                                        <span className="text-xs font-black text-slate-900">
-                                          {formatRupiah(item.nominal)}
-                                        </span>
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setEditingCashbonId(item.id);
-                                            setEditCashbonNominal(item.nominal);
-                                          }}
-                                          className="p-1 rounded-md text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition cursor-pointer"
-                                          title="Ubah nominal kasbon"
-                                          aria-label="Edit nominal"
-                                        >
-                                          <Edit3 className="w-3.5 h-3.5" />
-                                        </button>
-                                      </div>
-                                    )}
+                                    <div className="flex items-center justify-end gap-1.5">
+                                      <span className="text-xs font-black text-slate-900">
+                                        {formatRupiah(item.nominal)}
+                                      </span>
+                                    </div>
 
                                     {(item.original_nominal && Number(item.original_nominal) !== Number(item.nominal)) && (
                                       <div className="text-[9px] text-amber-600 font-bold">
                                         Pengajuan: {formatRupiah(item.original_nominal)}
                                       </div>
                                     )}
-                                    {(!item.original_nominal && item.rejection_reason && item.rejection_reason.includes('Pengajuan awal')) && (
-                                      <div className="text-[9px] text-amber-600 font-bold">
-                                        {item.rejection_reason}
-                                      </div>
-                                    )}
                                     <div className="mt-0.5">
-                                      {isApproved ? (
-                                        <span className="inline-flex items-center gap-1 text-[9px] font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
-                                          <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                                          <span>Disetujui ({item.target_period})</span>
+                                      {isPaid ? (
+                                        <span className="inline-flex items-center gap-1 text-[9px] font-black px-2 py-0.5 rounded-full bg-teal-100 text-teal-800 border border-teal-300">
+                                          <CheckCircle2 className="w-3 h-3 text-teal-600" />
+                                          <span>Lunas ({item.target_period})</span>
                                         </span>
                                       ) : isRejected ? (
                                         <span className="inline-flex items-center gap-1 text-[9px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-300">
                                           <XCircle className="w-3 h-3 text-rose-600" />
                                           <span>Ditolak</span>
                                         </span>
-                                      ) : (
-                                        <span className="inline-flex items-center gap-1 text-[9px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
-                                          <Clock className="w-3 h-3 text-amber-600" />
-                                          <span>Menunggu</span>
-                                        </span>
-                                      )}
+                                      ) : null}
                                     </div>
                                   </div>
                                 </div>
@@ -5255,8 +5516,12 @@ export default function AdminFinanceDashboard({ onBack }) {
                           <div className="bg-white p-2 rounded-lg border border-blue-100">
                             <div className="flex items-center justify-between">
                               <span className="text-[8px] text-slate-400 font-bold block">Gaji Pokok</span>
-                              {newSalary.attended_days !== undefined && Number(newSalary.attended_days) < 26 && (
-                                <span className="text-[8px] font-extrabold text-blue-600 bg-blue-50 border border-blue-150 px-1 rounded">
+                              {newSalary.attended_days !== undefined && Number(newSalary.attended_days) !== 26 && (
+                                <span className={`text-[8px] font-extrabold px-1 rounded border ${
+                                  Number(newSalary.attended_days) > 26
+                                    ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                                    : 'text-blue-600 bg-blue-50 border-blue-150'
+                                }`}>
                                   {newSalary.attended_days}/26 Hari
                                 </span>
                               )}
@@ -5366,7 +5631,7 @@ export default function AdminFinanceDashboard({ onBack }) {
                                   onChange={(e) => {
                                     const days = Math.max(0, parseInt(e.target.value, 10) || 0);
                                     const master = Number(newSalary.master_basic_salary || newSalary.basic_salary || 0);
-                                    const calculated = days >= 26 ? master : Math.round((master / 26) * days);
+                                    const calculated = days === 26 ? master : Math.round((master / 26) * days);
                                     setNewSalary((prev) => ({
                                       ...prev,
                                       attended_days: days,
@@ -5385,7 +5650,7 @@ export default function AdminFinanceDashboard({ onBack }) {
                                   value={newSalary.master_basic_salary || newSalary.basic_salary}
                                   onChange={(val) => {
                                     const days = newSalary.attended_days !== undefined ? Number(newSalary.attended_days) : 26;
-                                    const calculated = days >= 26 ? val : Math.round((val / 26) * days);
+                                    const calculated = days === 26 ? val : Math.round((val / 26) * days);
                                     setNewSalary((prev) => ({
                                       ...prev,
                                       master_basic_salary: val,
@@ -5401,8 +5666,12 @@ export default function AdminFinanceDashboard({ onBack }) {
                               <div>
                                 <div className="flex items-center justify-between mb-0.5">
                                   <label className="block text-[8px] font-bold text-slate-500">Gaji Pokok Diterima</label>
-                                  {newSalary.attended_days !== undefined && Number(newSalary.attended_days) < 26 ? (
-                                    <span className="text-[8px] font-extrabold text-amber-700 bg-amber-50 border border-amber-200 px-1 rounded">
+                                  {newSalary.attended_days !== undefined && Number(newSalary.attended_days) !== 26 ? (
+                                    <span className={`text-[8px] font-extrabold px-1 rounded border ${
+                                      Number(newSalary.attended_days) > 26
+                                        ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                                        : 'text-amber-700 bg-amber-50 border-amber-200'
+                                    }`}>
                                       {newSalary.attended_days}/26 Hari
                                     </span>
                                   ) : (
@@ -5712,7 +5981,7 @@ export default function AdminFinanceDashboard({ onBack }) {
                 }, {});
 
                 return Object.entries(grouped).map(([period, slips]) => {
-                  const isExpanded = expandedPeriods[period] !== false; // default true
+                  const isExpanded = !!expandedPeriods[period];
                   return (
                     <div key={period} className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
                       <button
@@ -5762,7 +6031,7 @@ export default function AdminFinanceDashboard({ onBack }) {
                                   </span>
                                   <span className="text-slate-400 text-[10px]">
                                     (Gaji Pokok: Rp {Number(slip.basic_salary || 0).toLocaleString('id-ID')}
-                                    {slip.attended_days !== undefined && Number(slip.attended_days) < 26 ? ` · ${slip.attended_days}/26 Hari` : ''})
+                                    {slip.attended_days !== undefined && Number(slip.attended_days) !== 26 ? ` · ${slip.attended_days}/26 Hari` : ''})
                                   </span>
                                 </div>
                                 {(Number(slip.plus_day_pay) > 0 || Number(slip.plus_day_count) > 0) && (

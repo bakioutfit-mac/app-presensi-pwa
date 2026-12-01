@@ -131,10 +131,11 @@ CREATE TABLE IF NOT EXISTS public.payslips (
 
 -- 9. TABEL OVERTIMES (PENGAJUAN LEMBUR STAF DARI LEADER KE FINANCE)
 CREATE TABLE IF NOT EXISTS public.overtimes (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    employee_id UUID REFERENCES public.employees(id) ON DELETE CASCADE,
+    id TEXT PRIMARY KEY DEFAULT (uuid_generate_v4()::text),
+    employee_id TEXT,
     employee_name VARCHAR(150),
     branch VARCHAR(100),
+    position VARCHAR(100),
     date DATE NOT NULL DEFAULT CURRENT_DATE,
     hours NUMERIC NOT NULL DEFAULT 1,
     reason TEXT,
@@ -181,6 +182,9 @@ CREATE POLICY "Public Read Attendance Photos" ON storage.objects FOR SELECT USIN
 
 DROP POLICY IF EXISTS "Public Upload Attendance Photos" ON storage.objects;
 CREATE POLICY "Public Upload Attendance Photos" ON storage.objects FOR INSERT WITH CHECK (bucket_id = 'attendance-photos');
+
+DROP POLICY IF EXISTS "Public Delete Attendance Photos" ON storage.objects;
+CREATE POLICY "Public Delete Attendance Photos" ON storage.objects FOR DELETE USING (bucket_id = 'attendance-photos');
 
 DROP POLICY IF EXISTS "Public Read Leave Documents" ON storage.objects;
 CREATE POLICY "Public Read Leave Documents" ON storage.objects FOR SELECT USING (bucket_id = 'leave-documents');
@@ -382,9 +386,10 @@ END $$;
 
 -- 8. TABEL ATTENDANCE_CORRECTIONS (PENGAJUAN KOREKSI KETERLAMBATAN / SHIFT)
 CREATE TABLE IF NOT EXISTS public.attendance_corrections (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    attendance_id UUID REFERENCES public.attendance(id) ON DELETE CASCADE,
-    employee_id UUID REFERENCES public.employees(id) ON DELETE CASCADE,
+    id TEXT PRIMARY KEY DEFAULT ('corr-' || extract(epoch from now())::bigint::text),
+    attendance_id TEXT,
+    employee_id TEXT,
+    employee_name VARCHAR(150),
     branch VARCHAR(100) DEFAULT 'LazyBloom',
     attendance_date DATE NOT NULL,
     check_in_time TIMESTAMP WITH TIME ZONE,

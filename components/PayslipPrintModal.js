@@ -213,7 +213,7 @@ export default function PayslipPrintModal({
                   <div className="flex justify-between text-slate-700">
                     <div>
                       <span>Gaji Pokok</span>
-                      {slip.attended_days !== undefined && Number(slip.attended_days) < 26 && (
+                      {slip.attended_days !== undefined && Number(slip.attended_days) !== 26 && (
                         <span className="text-[10px] text-slate-500 block">
                           ({slip.attended_days}/26 Hari)
                         </span>

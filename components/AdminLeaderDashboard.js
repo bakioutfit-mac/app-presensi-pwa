@@ -76,6 +76,12 @@ export default function AdminLeaderDashboard({ onBack }) {
   const [adminTab, setAdminTab] = useState('assignment'); // 'assignment', 'addStaff', 'corrections'
   const [copiedCorrectionId, setCopiedCorrectionId] = useState(null);
 
+  useEffect(() => {
+    if (adminTab === 'corrections' && typeof loadLateCorrections === 'function') {
+      loadLateCorrections();
+    }
+  }, [adminTab]);
+
   const handleCopyForwardText = (corr) => {
     const text = `Halo Bapak/Ibu Owner, staf ${corr.employee_name} (${corr.branch}) mengajukan koreksi keterlambatan tanggal ${corr.attendance_date} untuk shift ${corr.target_shift}.\nAlasan kendala: "${corr.reason}".\nMohon persetujuan/peninjauan di Dashboard Owner. Terima kasih.`;
     navigator.clipboard.writeText(text);

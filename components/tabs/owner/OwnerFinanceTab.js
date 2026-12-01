@@ -749,7 +749,7 @@ export default function OwnerFinanceTab({ user, onBack, showToast }) {
                           <div className="flex justify-between text-xs text-slate-700 pt-1">
                             <div>
                               <span>Gaji Pokok</span>
-                              {slip.attended_days !== undefined && Number(slip.attended_days) < 26 && (
+                              {slip.attended_days !== undefined && Number(slip.attended_days) !== 26 && (
                                 <span className="text-[10px] text-blue-600 font-semibold block">
                                   ({slip.attended_days}/26 Hari)
                                 </span>

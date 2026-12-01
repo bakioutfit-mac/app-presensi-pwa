@@ -50,11 +50,12 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
-import { getLocalDateString, parseLocalDate } from '@/lib/date';
+import { getLocalDateString, parseLocalDate, formatIndonesianDate } from '@/lib/date';
 import { formatRupiah } from '@/lib/currency';
 import BrandLogo from './BrandLogo';
 import OwnerFinanceTab from './tabs/owner/OwnerFinanceTab';
 import OwnerMonitoringTab from './tabs/owner/OwnerMonitoringTab';
+import OwnerPhotoCleanupTab from './tabs/owner/OwnerPhotoCleanupTab';
 
 const MONTH_NAMES = [
   'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
@@ -561,6 +562,15 @@ export default function AdminOwnerDashboard({ onBack }) {
     branch: '3 Pillar',
   });
 
+  // Normalisasi nilai role lama/baru agar cocok dengan dropdown manajemen role
+  const normalizeRoleValue = (roleStr) => {
+    const r = String(roleStr || 'staff').toLowerCase().trim();
+    if (r === 'owner' || r === 'admin_owner') return 'owner';
+    if (r === 'leader' || r === 'admin_leader') return 'admin_leader';
+    if (r === 'finance' || r === 'admin_finance') return 'admin_finance';
+    return 'staff';
+  };
+
   const fetchStaffList = async () => {
     setLoadingStaffList(true);
     try {
@@ -675,6 +685,13 @@ export default function AdminOwnerDashboard({ onBack }) {
   const handleUpdateAdmin = async (e) => {
     e.preventDefault();
     if (!modalEditAdmin) return;
+
+    const normalizedRole = normalizeRoleValue(modalEditAdmin.role);
+    if (modalEditAdmin.id === user?.id && normalizedRole !== 'owner') {
+      showToast('error', 'Anda tidak dapat mencabut role Owner akun Anda sendiri yang sedang aktif.');
+      return;
+    }
+
     setSavingAdmin(true);
     try {
       const isActive = modalEditAdmin.is_active !== false && modalEditAdmin.status !== 'inactive';
@@ -685,7 +702,7 @@ export default function AdminOwnerDashboard({ onBack }) {
         .update({
           full_name: modalEditAdmin.full_name.trim(),
           phone: modalEditAdmin.phone.trim(),
-          role: modalEditAdmin.role,
+          role: normalizedRole,
           position: modalEditAdmin.position.trim(),
           branch: modalEditAdmin.branch,
           is_active: isActive,
@@ -695,15 +712,25 @@ export default function AdminOwnerDashboard({ onBack }) {
 
       if (error) throw error;
 
-      setManagementList((prev) =>
-        prev.map((m) =>
-          m.id === modalEditAdmin.id
-            ? { ...m, ...modalEditAdmin, is_active: isActive, status: newStatus }
-            : m
-        )
-      );
+      if (normalizedRole === 'staff') {
+        setManagementList((prev) => prev.filter((m) => m.id !== modalEditAdmin.id));
+      } else {
+        setManagementList((prev) =>
+          prev.map((m) =>
+            m.id === modalEditAdmin.id
+              ? { ...m, ...modalEditAdmin, role: normalizedRole, is_active: isActive, status: newStatus }
+              : m
+          )
+        );
+      }
+      fetchStaffList();
       setModalEditAdmin(null);
-      showToast('success', `Data akun ${modalEditAdmin.full_name} berhasil diperbarui!`);
+      showToast(
+        'success',
+        normalizedRole === 'staff'
+          ? `Akses pimpinan ${modalEditAdmin.full_name} dicabut (kembali menjadi Staf Biasa).`
+          : `Data akun ${modalEditAdmin.full_name} berhasil diperbarui!`
+      );
     } catch (err) {
       console.error('Update Admin Error:', JSON.stringify(err, null, 2));
       showToast('error', 'Gagal memperbarui akun: ' + (err.message || 'Unknown error'));
@@ -843,6 +870,7 @@ export default function AdminOwnerDashboard({ onBack }) {
   const handleUpdateStaff = async (e) => {
     e.preventDefault();
     try {
+      const normalizedRole = normalizeRoleValue(modalEditStaff.role);
       const { error } = await supabase
         .from('employees')
         .update({
@@ -852,7 +880,7 @@ export default function AdminOwnerDashboard({ onBack }) {
           position: (modalEditStaff.position || 'Staff').trim(),
           is_active: modalEditStaff.is_active,
           status: modalEditStaff.is_active ? 'active' : 'inactive',
-          role: modalEditStaff.role,
+          role: normalizedRole,
         })
         .eq('id', modalEditStaff.id);
 
@@ -864,7 +892,7 @@ export default function AdminOwnerDashboard({ onBack }) {
 
       showToast('success', `Profil & penempatan staf ${modalEditStaff.full_name} berhasil diperbarui!`);
       setModalEditStaff(null);
-      fetchStaffList(); // refresh
+      await Promise.all([fetchStaffList(), fetchManagementList()]);
     } catch (err) {
       showToast('error', 'Gagal update profil staf: ' + err.message);
     }
@@ -885,6 +913,10 @@ export default function AdminOwnerDashboard({ onBack }) {
 
   if (activeTab === 'finance') {
     return <OwnerFinanceTab user={user} onBack={() => setActiveTab('home')} showToast={showToast} />;
+  }
+
+  if (activeTab === 'storage') {
+    return <OwnerPhotoCleanupTab onBack={() => setActiveTab('home')} showToast={showToast} />;
   }
 
   return (
@@ -1013,13 +1045,13 @@ export default function AdminOwnerDashboard({ onBack }) {
                 <DollarSign className="w-6 h-6 text-slate-700" />
                 <span className="text-[10px] font-bold text-slate-700 text-center leading-tight">Finance</span>
               </button>
+              <button onClick={() => setActiveTab('storage')} className="bg-white hover:bg-slate-50 transition p-3 rounded-2xl border border-slate-100 shadow-xs flex flex-col items-center justify-center gap-2 cursor-pointer aspect-square">
+                <Camera className="w-6 h-6 text-rose-600" />
+                <span className="text-[10px] font-bold text-slate-700 text-center leading-tight">Hapus Foto</span>
+              </button>
               <button className="bg-white opacity-50 p-3 rounded-2xl border border-slate-100 shadow-xs flex flex-col items-center justify-center gap-2 cursor-not-allowed aspect-square">
                 <TrendingUp className="w-6 h-6 text-slate-400" />
                 <span className="text-[10px] font-bold text-slate-400">Invest</span>
-              </button>
-              <button className="bg-white opacity-50 p-3 rounded-2xl border border-slate-100 shadow-xs flex flex-col items-center justify-center gap-2 cursor-not-allowed aspect-square">
-                <ArrowUpCircle className="w-6 h-6 text-slate-400" />
-                <span className="text-[10px] font-bold text-slate-400">Top up</span>
               </button>
             </div>
 
@@ -1767,8 +1799,13 @@ export default function AdminOwnerDashboard({ onBack }) {
                                     <span className="text-xs font-extrabold text-slate-900 block">
                                       {c.employee_name || 'Staf'}
                                     </span>
-                                    <span className="text-[10px] text-slate-500 font-medium">
-                                      {c.branch} &bull; Tanggal: {c.attendance_date}
+                                    <span className="text-[10px] text-slate-500 font-medium block">
+                                      {c.branch} &bull; Tgl Absen: {c.attendance_date}
+                                      {c.created_at && (
+                                        <span className="text-slate-400 ml-1">
+                                          (Diinput: {formatIndonesianDate(c.created_at)})
+                                        </span>
+                                      )}
                                     </span>
                                   </div>
                                   <span
@@ -2217,7 +2254,7 @@ export default function AdminOwnerDashboard({ onBack }) {
                                   phone: staff.phone,
                                   branch: staff.branch || safeOutlets[0]?.name || 'LazyBloom',
                                   position: staff.position || staff.role || 'Staff',
-                                  role: staff.role || 'staff',
+                                  role: normalizeRoleValue(staff.role),
                                   is_field_staff: (fieldStaffIds && fieldStaffIds.includes(staff.id)) || (staff.branch && staff.branch.toLowerCase().includes('mobile')),
                                   is_active: !(staff.is_active === false || staff.status === 'inactive' || staff.status === 'nonaktif')
                                 })}
@@ -2474,6 +2511,7 @@ export default function AdminOwnerDashboard({ onBack }) {
                                 onClick={() =>
                                   setModalEditAdmin({
                                     ...admin,
+                                    role: normalizeRoleValue(admin.role),
                                     is_active: !(admin.is_active === false || admin.status === 'inactive' || admin.status === 'nonaktif'),
                                     status: admin.status || 'active',
                                   })
@@ -2997,15 +3035,20 @@ export default function AdminOwnerDashboard({ onBack }) {
               <div className="space-y-1">
                 <label className="text-[11px] font-bold text-slate-700">Role Akses</label>
                 <select
-                  value={modalEditAdmin.role}
+                  value={normalizeRoleValue(modalEditAdmin.role)}
                   onChange={(e) => {
                     const r = e.target.value;
                     let pos = modalEditAdmin.position;
                     let br = modalEditAdmin.branch;
-                    
+
                     if (r === 'owner') { pos = 'Owner'; br = '3 Pillar'; }
                     else if (r === 'admin_leader') { pos = 'Leader Outlet'; }
                     else if (r === 'admin_finance') { pos = 'Finance & Payroll'; br = '3 Pillar'; }
+                    else if (r === 'staff') {
+                      if (!pos || ['Owner', 'Leader Outlet', 'Finance & Payroll', 'Leader'].includes(pos)) {
+                        pos = 'Staff';
+                      }
+                    }
 
                     setModalEditAdmin((prev) => ({ ...prev, role: r, position: pos, branch: br }));
                   }}
@@ -3014,6 +3057,7 @@ export default function AdminOwnerDashboard({ onBack }) {
                   <option value="owner">👑 Owner</option>
                   <option value="admin_leader">📋 Leader Outlet</option>
                   <option value="admin_finance">💼 Finance &amp; Payroll</option>
+                  <option value="staff">👤 Karyawan Outlet (Staff — Cabut Akses Role)</option>
                 </select>
               </div>
 

@@ -137,18 +137,50 @@ export function AuthProvider({ children }) {
     return allRequests;
   };
 
-  // Helper sinkronisasi state lembur ke cloud (admin_settings & localStorage)
-  const syncOvertimeToCloud = async (requestsList) => {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('pwa_overtime_requests', JSON.stringify(requestsList));
+  // Helper sinkronisasi state lembur ke cloud (merge-before-write agar anti-timpa antar perangkat)
+  const mergeAndSyncOvertimeCloud = async (localUpdates = [], fallbackFullList = []) => {
+    let cloudList = [];
+    try {
+      const { data: settingRow } = await supabase
+        .from('admin_settings')
+        .select('description')
+        .eq('role', 'overtime_requests')
+        .maybeSingle();
+
+      if (settingRow?.description) {
+        const parsed = JSON.parse(settingRow.description);
+        if (Array.isArray(parsed)) {
+          cloudList = parsed;
+        }
+      }
+    } catch (e) {}
+
+    // Gabungkan data lama + cloud terbaru + perubahan terbaru (berdasarkan ID)
+    const byId = new Map();
+    for (const item of [...fallbackFullList, ...cloudList]) {
+      if (item?.id) byId.set(item.id, item);
     }
+    for (const upd of localUpdates) {
+      if (upd?.id) {
+        byId.set(upd.id, { ...(byId.get(upd.id) || {}), ...upd });
+      }
+    }
+
+    const mergedList = Array.from(byId.values()).sort(
+      (a, b) => new Date(b.created_at || b.date || 0).getTime() - new Date(a.created_at || a.date || 0).getTime()
+    );
+
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('pwa_overtime_requests', JSON.stringify(mergedList));
+    }
+
     try {
       await supabase.from('admin_settings').upsert(
         {
           role: 'overtime_requests',
           pin: '000000',
           name: 'Daftar Pengajuan Lembur',
-          description: JSON.stringify(requestsList),
+          description: JSON.stringify(mergedList),
           updated_at: new Date().toISOString(),
         },
         { onConflict: 'role' }
@@ -156,6 +188,8 @@ export function AuthProvider({ children }) {
     } catch (e) {
       console.warn('Sync overtimes to admin_settings error:', e);
     }
+
+    return mergedList;
   };
 
   // 2. Sinkronisasi daftar pengajuan koreksi keterlambatan (Supabase attendance_corrections / admin_settings)
@@ -164,7 +198,7 @@ export function AuthProvider({ children }) {
     try {
       const { data, error } = await supabase
         .from('attendance_corrections')
-        .select('*, employees:employee_id(full_name, branch)')
+        .select('*')
         .order('created_at', { ascending: false });
       if (!error && data && data.length > 0) {
         all = data;
@@ -208,7 +242,7 @@ export function AuthProvider({ children }) {
       } catch (e) {}
     }
 
-    all.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    all.sort((a, b) => new Date(b.created_at || b.attendance_date || 0).getTime() - new Date(a.created_at || a.attendance_date || 0).getTime());
     setLateCorrections(all);
     if (typeof window !== 'undefined') {
       localStorage.setItem('pwa_late_corrections', JSON.stringify(all));
@@ -216,9 +250,39 @@ export function AuthProvider({ children }) {
     return all;
   };
 
-  const syncLateCorrectionsToCloud = async (correctionsList) => {
+  // Merge-before-write ke cloud admin_settings agar pengajuan koreksi antar perangkat tidak saling menimpa
+  const mergeAndSyncCorrectionsCloud = async (localUpdates = [], fallbackFullList = []) => {
+    let cloudList = [];
+    try {
+      const { data: settingRow } = await supabase
+        .from('admin_settings')
+        .select('description')
+        .eq('role', 'attendance_corrections')
+        .maybeSingle();
+      if (settingRow?.description) {
+        const parsed = JSON.parse(settingRow.description);
+        if (Array.isArray(parsed)) {
+          cloudList = parsed;
+        }
+      }
+    } catch (e) {}
+
+    const byId = new Map();
+    for (const item of [...fallbackFullList, ...cloudList]) {
+      if (item?.id) byId.set(item.id, item);
+    }
+    for (const upd of localUpdates) {
+      if (upd?.id) {
+        byId.set(upd.id, { ...(byId.get(upd.id) || {}), ...upd });
+      }
+    }
+
+    const mergedList = Array.from(byId.values()).sort(
+      (a, b) => new Date(b.created_at || b.attendance_date || 0).getTime() - new Date(a.created_at || a.attendance_date || 0).getTime()
+    );
+
     if (typeof window !== 'undefined') {
-      localStorage.setItem('pwa_late_corrections', JSON.stringify(correctionsList));
+      localStorage.setItem('pwa_late_corrections', JSON.stringify(mergedList));
     }
     try {
       await supabase.from('admin_settings').upsert(
@@ -226,7 +290,7 @@ export function AuthProvider({ children }) {
           role: 'attendance_corrections',
           pin: '000000',
           name: 'Daftar Pengajuan Koreksi Keterlambatan',
-          description: JSON.stringify(correctionsList),
+          description: JSON.stringify(mergedList),
           updated_at: new Date().toISOString(),
         },
         { onConflict: 'role' }
@@ -234,6 +298,8 @@ export function AuthProvider({ children }) {
     } catch (e) {
       console.warn('Sync late corrections to admin_settings error:', e);
     }
+
+    return mergedList;
   };
 
   // 3. Load & sync daftar staf bebas radius dari admin_settings
@@ -1098,7 +1164,7 @@ export function AuthProvider({ children }) {
     }
   };
 
-  // Pengajuan lembur dari Admin Leader ke Admin Finance (Nominal ditentukan oleh Finance)
+  // Pengajuan lembur dari Staf / Leader ke Admin Finance (Nominal ditentukan oleh Finance)
   const submitOvertimeRequest = async (otData) => {
     const items = Array.isArray(otData) ? otData : [otData];
     const newItems = items.map((item) => {
@@ -1115,112 +1181,106 @@ export function AuthProvider({ children }) {
       };
     });
 
-    let updatedList = [];
-    setOvertimeRequests((prev) => {
-      updatedList = [...newItems, ...prev];
-      syncOvertimeToCloud(updatedList);
-      return updatedList;
-    });
-
+    // 1. Simpan ke tabel overtimes Supabase (primary row-level storage jika tabel tersedia)
     try {
-      await supabase.from('overtimes').insert(newItems);
+      let { error: insErr } = await supabase.from('overtimes').insert(newItems);
+      // Fallback jika kolom position belum ada di tabel overtimes
+      if (insErr && insErr.code === 'PGRST204') {
+        const sanitized = newItems.map(({ position, ...rest }) => rest);
+        await supabase.from('overtimes').insert(sanitized);
+      }
     } catch (e) {
       console.warn('Supabase overtime insert fallback:', e);
+    }
+
+    // 2. Merge-before-write ke cloud admin_settings agar tidak pernah menimpa pengajuan staf lain
+    const mergedList = await mergeAndSyncOvertimeCloud(newItems, overtimeRequests);
+    setOvertimeRequests(mergedList);
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('pwa_overtime_updated'));
     }
     return { success: true, data: Array.isArray(otData) ? newItems : newItems[0] };
   };
 
   // Keputusan Finance: Setujui Pengajuan Lembur dengan nominal yang diinput oleh Finance
   const approveOvertimeRequest = async (otId, customNominal = null) => {
-    let approvedRecord = null;
     const nowIso = new Date().toISOString();
+    const existingItem = overtimeRequests.find((i) => i.id === otId);
+    if (!existingItem) return { success: false, error: 'Data lembur tidak ditemukan.' };
 
-    let updatedList = [];
-    setOvertimeRequests((prev) => {
-      updatedList = prev.map((item) => {
-        if (item.id === otId) {
-          const hours = Number(item.hours || 1);
-          const nominal = customNominal != null && customNominal !== ''
-            ? Number(customNominal)
-            : (item.nominal != null && Number(item.nominal) > 0 ? Number(item.nominal) : hours * 10000);
-          approvedRecord = {
-            ...item,
-            nominal,
-            status: 'Disetujui Finance',
-            approved_at: nowIso,
-            approved_by: 'Finance',
-            rejection_reason: null,
-          };
-          return approvedRecord;
-        }
-        return item;
-      });
-      syncOvertimeToCloud(updatedList);
-      return updatedList;
-    });
+    const hours = Number(existingItem.hours || 1);
+    const nominal = customNominal != null && customNominal !== ''
+      ? Number(customNominal)
+      : (existingItem.nominal != null && Number(existingItem.nominal) > 0 ? Number(existingItem.nominal) : hours * 10000);
 
-    if (approvedRecord) {
-      try {
-        await supabase
-          .from('overtimes')
-          .update({
-            status: 'Disetujui Finance',
-            nominal: approvedRecord.nominal,
-            approved_at: nowIso,
-            approved_by: 'Finance',
-            rejection_reason: null,
-          })
-          .eq('id', otId);
-      } catch (e) {
-        console.warn('Update overtimes in Supabase error:', e);
-      }
+    const approvedRecord = {
+      ...existingItem,
+      nominal,
+      status: 'Disetujui Finance',
+      approved_at: nowIso,
+      approved_by: 'Finance',
+      rejection_reason: null,
+    };
 
-      await syncOvertimeToEmployeePayslip(approvedRecord, updatedList);
+    try {
+      await supabase
+        .from('overtimes')
+        .update({
+          status: 'Disetujui Finance',
+          nominal: approvedRecord.nominal,
+          approved_at: nowIso,
+          approved_by: 'Finance',
+          rejection_reason: null,
+        })
+        .eq('id', otId);
+    } catch (e) {
+      console.warn('Update overtimes in Supabase error:', e);
     }
 
+    const mergedList = await mergeAndSyncOvertimeCloud([approvedRecord], overtimeRequests);
+    setOvertimeRequests(mergedList);
+    await syncOvertimeToEmployeePayslip(approvedRecord, mergedList);
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('pwa_overtime_updated'));
+    }
     return { success: true, data: approvedRecord };
   };
 
   // Keputusan Finance: Tolak Pengajuan Lembur (Memberikan alasan penolakan untuk tampil di slip gaji)
   const rejectOvertimeRequest = async (otId, rejectionReason) => {
-    let rejectedRecord = null;
     const reasonText = rejectionReason?.trim() || 'Tidak disetujui Finance';
+    const existingItem = overtimeRequests.find((i) => i.id === otId);
+    if (!existingItem) return { success: false, error: 'Data lembur tidak ditemukan.' };
 
-    let updatedList = [];
-    setOvertimeRequests((prev) => {
-      updatedList = prev.map((item) => {
-        if (item.id === otId) {
-          rejectedRecord = {
-            ...item,
-            nominal: 0,
-            status: 'Ditolak Finance',
-            rejection_reason: reasonText,
-          };
-          return rejectedRecord;
-        }
-        return item;
-      });
-      syncOvertimeToCloud(updatedList);
-      return updatedList;
-    });
+    const rejectedRecord = {
+      ...existingItem,
+      nominal: 0,
+      status: 'Ditolak Finance',
+      rejection_reason: reasonText,
+    };
 
-    if (rejectedRecord) {
-      try {
-        await supabase
-          .from('overtimes')
-          .update({
-            status: 'Ditolak Finance',
-            nominal: 0,
-            rejection_reason: reasonText,
-          })
-          .eq('id', otId);
-      } catch (e) {
-        console.warn('Reject overtime in Supabase error:', e);
-      }
-
-      await syncOvertimeToEmployeePayslip(rejectedRecord, updatedList);
+    try {
+      await supabase
+        .from('overtimes')
+        .update({
+          status: 'Ditolak Finance',
+          nominal: 0,
+          rejection_reason: reasonText,
+        })
+        .eq('id', otId);
+    } catch (e) {
+      console.warn('Reject overtime in Supabase error:', e);
     }
 
+    const mergedList = await mergeAndSyncOvertimeCloud([rejectedRecord], overtimeRequests);
+    setOvertimeRequests(mergedList);
+    await syncOvertimeToEmployeePayslip(rejectedRecord, mergedList);
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('pwa_overtime_updated'));
+    }
     return { success: true, data: rejectedRecord };
   };
 
@@ -1258,131 +1318,122 @@ export function AuthProvider({ children }) {
     };
 
     try {
-      await supabase.from('attendance_corrections').insert([newCorrection]);
+      let { error: insErr } = await supabase.from('attendance_corrections').insert([newCorrection]);
+      if (insErr && insErr.code === 'PGRST204') {
+        const { employee_name, ...rest } = newCorrection;
+        await supabase.from('attendance_corrections').insert([rest]);
+      }
     } catch (e) {
       console.warn('Insert correction to Supabase error:', e);
     }
 
-    const updated = [newCorrection, ...lateCorrections];
-    setLateCorrections(updated);
-    await syncLateCorrectionsToCloud(updated);
+    const merged = await mergeAndSyncCorrectionsCloud([newCorrection], lateCorrections);
+    setLateCorrections(merged);
     return { success: true, data: newCorrection };
   };
 
-  // Persetujuan koreksi keterlambatan oleh Leader
+  // Persetujuan koreksi keterlambatan oleh Leader / Finance / Owner
   const approveLateCorrection = async (correctionId, reviewNotes = 'Koreksi disetujui Leader') => {
-    let targetCorrection = null;
-    const updated = lateCorrections.map((c) => {
-      if (c.id === correctionId) {
-        targetCorrection = {
-          ...c,
+    const existingItem = lateCorrections.find((c) => c.id === correctionId);
+    if (!existingItem) return { success: false, error: 'Data koreksi tidak ditemukan.' };
+
+    const targetCorrection = {
+      ...existingItem,
+      status: 'approved',
+      reviewed_by: user?.full_name || 'Admin Leader',
+      review_notes: reviewNotes,
+      reviewed_at: new Date().toISOString(),
+    };
+
+    try {
+      await supabase
+        .from('attendance_corrections')
+        .update({
           status: 'approved',
-          reviewed_by: user?.full_name || 'Admin Leader',
-          review_notes: reviewNotes,
-          reviewed_at: new Date().toISOString(),
-        };
-        return targetCorrection;
-      }
-      return c;
-    });
+          reviewed_by: targetCorrection.reviewed_by,
+          review_notes: targetCorrection.review_notes,
+          reviewed_at: targetCorrection.reviewed_at,
+        })
+        .eq('id', correctionId);
+    } catch (e) {}
 
-    setLateCorrections(updated);
-    await syncLateCorrectionsToCloud(updated);
+    const merged = await mergeAndSyncCorrectionsCloud([targetCorrection], lateCorrections);
+    setLateCorrections(merged);
 
-    if (targetCorrection) {
-      try {
+    // Update tabel attendance di database: status -> Hadir (Koreksi Disetujui), denda -> 0
+    try {
+      if (targetCorrection.attendance_id) {
         await supabase
-          .from('attendance_corrections')
+          .from('attendance')
           .update({
-            status: 'approved',
-            reviewed_by: targetCorrection.reviewed_by,
-            review_notes: targetCorrection.review_notes,
-            reviewed_at: targetCorrection.reviewed_at,
+            status: 'Hadir (Koreksi Disetujui)',
+            discipline_penalty: 0,
           })
-          .eq('id', correctionId);
-      } catch (e) {}
-
-      // Update tabel attendance di database: status -> Hadir (Koreksi Disetujui), denda -> 0
-      try {
-        if (targetCorrection.attendance_id) {
-          await supabase
-            .from('attendance')
-            .update({
-              status: 'Hadir (Koreksi Disetujui)',
-              discipline_penalty: 0,
-            })
-            .eq('id', targetCorrection.attendance_id);
-        } else if (targetCorrection.employee_id && targetCorrection.attendance_date) {
-          await supabase
-            .from('attendance')
-            .update({
-              status: 'Hadir (Koreksi Disetujui)',
-              discipline_penalty: 0,
-            })
-            .match({
-              employee_id: targetCorrection.employee_id,
-              attendance_date: targetCorrection.attendance_date,
-            });
-        }
-      } catch (e) {
-        console.warn('Update attendance on approval error:', e);
+          .eq('id', targetCorrection.attendance_id);
+      } else if (targetCorrection.employee_id && targetCorrection.attendance_date) {
+        await supabase
+          .from('attendance')
+          .update({
+            status: 'Hadir (Koreksi Disetujui)',
+            discipline_penalty: 0,
+          })
+          .match({
+            employee_id: targetCorrection.employee_id,
+            attendance_date: targetCorrection.attendance_date,
+          });
       }
+    } catch (e) {
+      console.warn('Update attendance on approval error:', e);
+    }
 
-      // Update state todayAttendance jika record adalah presensi hari ini
-      if (
-        todayAttendance &&
-        (todayAttendance.id === targetCorrection.attendance_id ||
-          todayAttendance.attendance_date === targetCorrection.attendance_date)
-      ) {
-        const updatedToday = {
-          ...todayAttendance,
-          status: 'Hadir (Koreksi Disetujui)',
-          is_late: false,
-          discipline_penalty: 0,
-        };
-        setTodayAttendance(updatedToday);
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('pwa_today_attendance', JSON.stringify(updatedToday));
-        }
+    // Update state todayAttendance jika record adalah presensi hari ini
+    if (
+      todayAttendance &&
+      (todayAttendance.id === targetCorrection.attendance_id ||
+        todayAttendance.attendance_date === targetCorrection.attendance_date)
+    ) {
+      const updatedToday = {
+        ...todayAttendance,
+        status: 'Hadir (Koreksi Disetujui)',
+        is_late: false,
+        discipline_penalty: 0,
+      };
+      setTodayAttendance(updatedToday);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('pwa_today_attendance', JSON.stringify(updatedToday));
       }
     }
 
     return { success: true };
   };
 
-  // Penolakan koreksi keterlambatan oleh Leader
+  // Penolakan koreksi keterlambatan oleh Leader / Finance / Owner
   const rejectLateCorrection = async (correctionId, reviewNotes = 'Ditolak Leader') => {
-    let targetCorrection = null;
-    const updated = lateCorrections.map((c) => {
-      if (c.id === correctionId) {
-        targetCorrection = {
-          ...c,
+    const existingItem = lateCorrections.find((c) => c.id === correctionId);
+    if (!existingItem) return { success: false, error: 'Data koreksi tidak ditemukan.' };
+
+    const targetCorrection = {
+      ...existingItem,
+      status: 'rejected',
+      reviewed_by: user?.full_name || 'Admin Leader',
+      review_notes: reviewNotes,
+      reviewed_at: new Date().toISOString(),
+    };
+
+    try {
+      await supabase
+        .from('attendance_corrections')
+        .update({
           status: 'rejected',
-          reviewed_by: user?.full_name || 'Admin Leader',
-          review_notes: reviewNotes,
-          reviewed_at: new Date().toISOString(),
-        };
-        return targetCorrection;
-      }
-      return c;
-    });
+          reviewed_by: targetCorrection.reviewed_by,
+          review_notes: targetCorrection.review_notes,
+          reviewed_at: targetCorrection.reviewed_at,
+        })
+        .eq('id', correctionId);
+    } catch (e) {}
 
-    setLateCorrections(updated);
-    await syncLateCorrectionsToCloud(updated);
-
-    if (targetCorrection) {
-      try {
-        await supabase
-          .from('attendance_corrections')
-          .update({
-            status: 'rejected',
-            reviewed_by: targetCorrection.reviewed_by,
-            review_notes: targetCorrection.review_notes,
-            reviewed_at: targetCorrection.reviewed_at,
-          })
-          .eq('id', correctionId);
-      } catch (e) {}
-    }
+    const merged = await mergeAndSyncCorrectionsCloud([targetCorrection], lateCorrections);
+    setLateCorrections(merged);
 
     return { success: true };
   };
