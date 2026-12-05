@@ -32,31 +32,6 @@ body {
   animation: pulseGlow 2.5s infinite ease-in-out;
 }
 
-@keyframes faceScanSweep {
-  0% {
-    top: 10%;
-    opacity: 0.2;
-  }
-  15% {
-    opacity: 0.95;
-  }
-  50% {
-    top: 86%;
-    opacity: 0.95;
-  }
-  85% {
-    opacity: 0.95;
-  }
-  100% {
-    top: 10%;
-    opacity: 0.2;
-  }
-}
-
-.camera-scan-beam {
-  animation: faceScanSweep 2.1s infinite ease-in-out;
-}
-
 /* Custom scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
